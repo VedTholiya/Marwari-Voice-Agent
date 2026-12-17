@@ -54,7 +54,7 @@ class _DummyTokenizer:
             "attention_mask": torch.tensor(masks, dtype=torch.long),
         }
 
-    def batch_decode(self, pred_ids, skip_special_tokens=True):
+    def batch_decode(self, pred_ids, skip_special_tokens=True, **kwargs):
         return ["आज नागौर मंडी में जीरा रो भाव" for _ in range(len(pred_ids))]
 
 
@@ -63,8 +63,10 @@ class _DummyProcessor:
         self.feature_extractor = _DummyFeatureExtractor()
         self.tokenizer = _DummyTokenizer()
 
-    def batch_decode(self, pred_ids, skip_special_tokens=True):
-        return self.tokenizer.batch_decode(pred_ids, skip_special_tokens=skip_special_tokens)
+    def batch_decode(self, pred_ids, skip_special_tokens=True, **kwargs):
+        return self.tokenizer.batch_decode(
+            pred_ids, skip_special_tokens=skip_special_tokens, **kwargs
+        )
 
 
 def test_whisper_dataset_drops_labels_over_448_limit():

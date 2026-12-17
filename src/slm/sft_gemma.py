@@ -226,6 +226,18 @@ def seed_everything(seed: int) -> None:
         torch.cuda.manual_seed_all(seed)
 
 
+def native_bf16_supported() -> bool:
+    """True only for hardware-native BF16 (ROCm MI300X or NVIDIA sm_80+), never emulated T4 BF16."""
+    if not torch.cuda.is_available():
+        return False
+    try:
+        return bool(torch.cuda.is_bf16_supported(including_emulation=False))
+    except TypeError:
+        return bool(getattr(torch.version, "hip", None)) or (
+            torch.cuda.get_device_properties(0).major >= 8
+        )
+
+
 def render_chat(tokenizer: Any, messages: Sequence[Dict[str, str]], add_generation_prompt: bool) -> str:
     """
     Render chat messages using the tokenizer's template with Qwen3 `enable_thinking=False`
@@ -452,7 +464,7 @@ def train_sft(args: argparse.Namespace) -> Dict[str, Any]:
 
     device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
     use_cuda = device.startswith("cuda")
-    bf16_ok = use_cuda and torch.cuda.is_bf16_supported()
+    bf16_ok = use_cuda and native_bf16_supported()
 
     if args.dtype == "fp32":
         base_dtype = torch.float32
@@ -607,7 +619,8 @@ def train_sft(args: argparse.Namespace) -> Dict[str, Any]:
 
                 if global_opt_step == 1 or global_opt_step % args.log_every == 0:
                     mem_str = (
-                        f" | VRAM={torch.cuda.memory_allocated() / 1e9:.2f} GB"
+                        f" | VRAM={torch.cuda.memory_allocated() / 1e9:.2f} GB "
+                        f"(peak={torch.cuda.max_memory_allocated() / 1e9:.2f} GB)"
                         if use_cuda
                         else ""
                     )

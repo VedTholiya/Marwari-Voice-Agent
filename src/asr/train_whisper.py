@@ -70,6 +70,22 @@ def seed_everything(seed: int) -> None:
         torch.cuda.manual_seed_all(seed)
 
 
+def native_bf16_supported() -> bool:
+    """
+    True only when hardware-native BF16 exists (AMD ROCm MI300X or NVIDIA sm_80+ A100/L4/H100).
+    PyTorch's default `is_bf16_supported(including_emulation=True)` returns True on Tesla T4
+    (sm_75), which breaks memory-efficient SDPA and forces an O(S^2) FP32 math fallback (~22 GB).
+    """
+    if not torch.cuda.is_available():
+        return False
+    try:
+        return bool(torch.cuda.is_bf16_supported(including_emulation=False))
+    except TypeError:
+        return bool(getattr(torch.version, "hip", None)) or (
+            torch.cuda.get_device_properties(0).major >= 8
+        )
+
+
 class WhisperVAANIDataset(Dataset):
     """
     Lazy Log-Mel PyTorch Dataset over cleaned 16 kHz VAANI clips.
@@ -299,7 +315,7 @@ def build_whisper_model(
     from transformers import AutoModelForSpeechSeq2Seq
 
     use_cuda = device.startswith("cuda")
-    bf16_ok = use_cuda and torch.cuda.is_bf16_supported()
+    bf16_ok = use_cuda and native_bf16_supported()
 
     if mode == "full_bf16":
         autocast_dtype = torch.bfloat16 if bf16_ok else (torch.float16 if use_cuda else None)
@@ -393,7 +409,9 @@ def evaluate_whisper(
                 gen_kwargs["task"] = task
             pred_ids = model.generate(feats, **gen_kwargs)
 
-        decoded = processor.batch_decode(pred_ids, skip_special_tokens=True)
+        decoded = processor.batch_decode(
+            pred_ids, skip_special_tokens=True, clean_up_tokenization_spaces=False
+        )
 
         for i, hyp_raw in enumerate(decoded):
             ref_raw = batch["transcripts"][i]
@@ -480,7 +498,10 @@ def train_whisper(args: argparse.Namespace) -> Dict[str, Any]:
     best_dir = out_dir / "best_checkpoint"
 
     device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"[env] mode={args.mode} | device={device} | model={args.model_id}")
+    print(
+        f"[env] mode={args.mode} | device={device} | model={args.model_id} | "
+        f"native_bf16={native_bf16_supported()}"
+    )
     if device.startswith("cuda"):
         props = torch.cuda.get_device_properties(0)
         print(f"[env] GPU={props.name} | total_VRAM={props.total_memory / 1e9:.1f} GB")
@@ -628,7 +649,8 @@ def train_whisper(args: argparse.Namespace) -> Dict[str, Any]:
 
                 if global_opt_step == 1 or global_opt_step % args.log_every == 0:
                     mem_str = (
-                        f" | VRAM={torch.cuda.memory_allocated() / 1e9:.2f} GB"
+                        f" | VRAM={torch.cuda.memory_allocated() / 1e9:.2f} GB "
+                        f"(peak={torch.cuda.max_memory_allocated() / 1e9:.2f} GB)"
                         if device.startswith("cuda")
                         else ""
                     )
