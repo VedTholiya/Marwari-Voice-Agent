@@ -639,11 +639,15 @@ def train_whisper(args: argparse.Namespace) -> Dict[str, Any]:
                     scaler.unscale_(optimizer)
                 torch.nn.utils.clip_grad_norm_(trainable_params, args.max_grad_norm)
                 if use_grad_scaler:
+                    scale_before = scaler.get_scale()
                     scaler.step(optimizer)
                     scaler.update()
+                    step_ran = scaler.get_scale() >= scale_before
                 else:
                     optimizer.step()
-                scheduler.step()
+                    step_ran = True
+                if step_ran:
+                    scheduler.step()
                 optimizer.zero_grad(set_to_none=True)
                 global_opt_step += 1
 
