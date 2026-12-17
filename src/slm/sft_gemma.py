@@ -453,12 +453,38 @@ def train_sft(args: argparse.Namespace) -> Dict[str, Any]:
     device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
     use_cuda = device.startswith("cuda")
     bf16_ok = use_cuda and torch.cuda.is_bf16_supported()
-    autocast_dtype = torch.bfloat16 if bf16_ok else (torch.float16 if use_cuda else None)
+
+    if args.dtype == "fp32":
+        base_dtype = torch.float32
+        autocast_dtype = None
+    elif args.dtype == "bf16":
+        base_dtype = torch.bfloat16
+        autocast_dtype = torch.bfloat16 if use_cuda else None
+    elif args.dtype == "fp16":
+        base_dtype = torch.float16
+        autocast_dtype = torch.float16 if use_cuda else None
+    else:  # auto
+        if bf16_ok:
+            base_dtype = torch.bfloat16
+            autocast_dtype = torch.bfloat16
+        elif use_cuda:
+            base_dtype = torch.float16
+            autocast_dtype = torch.float16
+        else:
+            base_dtype = torch.float32
+            autocast_dtype = None
+
     use_grad_scaler = autocast_dtype == torch.float16
+    if autocast_dtype == torch.float16 and "gemma-3" in args.model_id.lower():
+        print(
+            "[WARNING] Gemma-3 activations can overflow FP16 (max 65,504) on T4 GPUs and produce NaN loss. "
+            "For T4 dry runs, prefer `--model-id google/gemma-3-1b-it --dtype fp32` (same 262k tokenizer & template); "
+            "on MI300X/A100 use native BF16 (`--dtype bf16`)."
+        )
 
     print(
         f"[env] mode={args.mode} | model={args.model_id} | device={device} | "
-        f"input_field={args.input_field} | autocast={autocast_dtype}"
+        f"input_field={args.input_field} | base_dtype={base_dtype} | autocast={autocast_dtype}"
     )
 
     tokenizer = AutoTokenizer.from_pretrained(args.model_id)
@@ -491,7 +517,6 @@ def train_sft(args: argparse.Namespace) -> Dict[str, Any]:
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, collate_fn=collator)
     val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, collate_fn=collator)
 
-    base_dtype = torch.bfloat16 if bf16_ok else (torch.float16 if use_cuda else torch.float32)
     model = AutoModelForCausalLM.from_pretrained(
         args.model_id,
         dtype=base_dtype,
@@ -665,6 +690,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--lora-alpha", type=int, default=None)
     parser.add_argument("--grad-checkpointing", action="store_true")
     parser.add_argument("--log-every", type=int, default=5)
+    parser.add_argument("--dtype", choices=["auto", "fp32", "bf16", "fp16"], default="auto")
     parser.add_argument("--device", default=None)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--output-dir", default="outputs/gemma_sft")

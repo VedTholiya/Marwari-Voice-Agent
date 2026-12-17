@@ -334,6 +334,11 @@ def build_whisper_model(
             bias="none",
         )
         model = get_peft_model(model, lora_cfg)
+        # Keep trainable LoRA weights in FP32 so FP16 GradScaler.unscale_() on Colab T4
+        # never fails with "Attempting to unscale FP16 gradients" and BF16 updates stay exact.
+        for p in model.parameters():
+            if p.requires_grad:
+                p.data = p.data.to(torch.float32)
         model.print_trainable_parameters()
 
     model.to(device)
