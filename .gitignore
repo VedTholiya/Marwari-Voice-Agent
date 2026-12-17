@@ -1,0 +1,39 @@
+# Python & environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Secrets & local env
+.env
+.env.*
+!.env.example
+
+# Audio, large datasets, checkpoints, and run artifacts
+*.wav
+*.m4a
+*.mp3
+*.flac
+*.ogg
+*.opus
+*.pt
+*.pth
+*.bin
+*.safetensors
+outputs/
+checkpoints/
+runs/
+wandb/
+data_cache/
+marwari_gold_eval_kit/audio/*
+!marwari_gold_eval_kit/audio/.gitkeep
+
+# Notebooks & OS
+.ipynb_checkpoints/
+.DS_Store
+Thumbs.db
