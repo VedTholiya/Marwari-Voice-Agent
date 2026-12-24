@@ -14,6 +14,7 @@ Encodes the production gotchas empirically verified in Module 4:
 
 from __future__ import annotations
 
+import hashlib
 import io
 import logging
 import random
@@ -133,7 +134,7 @@ def extract_audio(
             return (*_resample_if_needed(wav, int(audio_obj["sampling_rate"]), target_sr), path)
 
         raw_bytes = audio_obj.get("bytes")
-        if raw_bytes is not None:
+        if raw_bytes:
             import soundfile as sf
 
             data, sr = sf.read(io.BytesIO(raw_bytes), dtype="float32", always_2d=False)
@@ -183,9 +184,17 @@ def parse_raw_sixth_field(audio_path: Optional[str]) -> Optional[str]:
     return None
 
 
-def is_unresolved_speaker_id(speaker_id: Optional[str]) -> bool:
-    """Return True if `speaker_id` is a fallback placeholder rather than a parsed candidate."""
-    return not speaker_id or str(speaker_id).startswith("unknown_")
+def compute_audio_sha256(wav: np.ndarray) -> str:
+    """Compute a deterministic SHA-256 digest over contiguous float32 mono samples."""
+    return hashlib.sha256(np.ascontiguousarray(wav, dtype=np.float32).tobytes()).hexdigest()
+
+
+def is_unresolved_speaker_id(speaker_id: Any) -> bool:
+    """Return True if `speaker_id` is missing, None, or a fallback placeholder."""
+    if speaker_id is None:
+        return True
+    s = str(speaker_id).strip()
+    return not s or s.lower() == "none" or s.startswith("unknown_")
 
 
 def parse_speaker_id(
@@ -193,6 +202,7 @@ def parse_speaker_id(
     fallback_district: Optional[str] = None,
     fallback_idx: Optional[int] = None,
     strict: bool = False,
+    partition: Optional[str] = None,
 ) -> str:
     """
     Parse the embedded VAANI speaker ID from filenames like:
@@ -219,6 +229,9 @@ def parse_speaker_id(
 
     dist = (fallback_district or "nodist").replace(" ", "_")
     idx_tag = str(fallback_idx) if fallback_idx is not None else "noidx"
+    if partition:
+        part = str(partition).strip().replace(" ", "_")
+        return f"unknown_{part}_{dist}_{idx_tag}"
     return f"unknown_{dist}_{idx_tag}"
 
 
@@ -229,9 +242,11 @@ def clean_and_filter_vaani_rows(
     target_sr: Optional[int] = 16_000,
     strict_speaker_id: bool = False,
     keep_audio_array: bool = True,
+    partition: Optional[str] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
     """
-    Clean raw VAANI rows, drop [unintelligible]/short/long clips, and attach `speaker_id` + `duration`.
+    Clean raw VAANI rows, drop [unintelligible]/short/long/non-finite clips, and attach
+    `speaker_id`, `audio_sha256`, and `duration`.
 
     Whisper's Log-Mel encoder operates on fixed 30s windows at 16 kHz, so `max_duration_sec=29.5`
     prevents silent truncation and `target_sr=16_000` guarantees 16 kHz waveforms even with `Audio(decode=False)`.
@@ -243,12 +258,16 @@ def clean_and_filter_vaani_rows(
         "dropped_unintelligible": 0,
         "dropped_empty_or_short": 0,
         "dropped_duration": 0,
+        "dropped_nonfinite_audio": 0,
         "unknown_speaker_ids": 0,
     }
 
     for idx, row in enumerate(rows):
         stats["total_seen"] += 1
-        raw_tx = row.get("transcript") or ""
+        raw_tx = row.get("transcript")
+        if not isinstance(raw_tx, str):
+            stats["dropped_empty_or_short"] += 1
+            continue
         if _UNINTELLIGIBLE_RE.search(raw_tx):
             stats["dropped_unintelligible"] += 1
             continue
@@ -259,6 +278,9 @@ def clean_and_filter_vaani_rows(
             continue
 
         wav, sr, audio_path = extract_audio(row["audio"], target_sr=target_sr)
+        if wav.size == 0 or not np.isfinite(wav).all():
+            stats["dropped_nonfinite_audio"] += 1
+            continue
         duration = len(wav) / float(sr) if sr > 0 else 0.0
         if duration < min_duration_sec or duration > max_duration_sec:
             stats["dropped_duration"] += 1
@@ -269,6 +291,7 @@ def clean_and_filter_vaani_rows(
             fallback_district=row.get("district"),
             fallback_idx=idx,
             strict=strict_speaker_id,
+            partition=partition,
         )
         unresolved = is_unresolved_speaker_id(speaker_id)
         if unresolved:
@@ -279,6 +302,7 @@ def clean_and_filter_vaani_rows(
             "speaker_id_status": "unresolved_fallback" if unresolved else "parsed_numeric_candidate",
             "raw_sixth_field": parse_raw_sixth_field(audio_path),
             "audio_path": audio_path,
+            "audio_sha256": compute_audio_sha256(wav),
             "reference_image": row.get("referenceImage") or row.get("reference_image") or None,
             "language": row.get("language") or "unknown",
             "district": row.get("district") or "unknown",
@@ -399,7 +423,8 @@ def speaker_disjoint_split(
 
     # Hard mathematical zero-leakage invariant
     overlap = train_speakers & val_speakers
-    assert not overlap, f"FATAL: speaker leakage detected: {overlap}"
+    if overlap:
+        raise RuntimeError(f"FATAL: speaker leakage detected: {overlap}")
 
     train_records = [r for r in records if str(r[speaker_key]) in train_speakers]
     val_records = [r for r in records if str(r[speaker_key]) in val_speakers]
@@ -414,27 +439,36 @@ def summarize_split(
     language_key: str = "language",
     district_key: str = "district",
     split_policy: str = "speaker_disjoint",
+    speaker_ids_verified: bool = False,
 ) -> Dict[str, Any]:
     """
     Compute auditable summary stats for train/eval splits.
 
-    Explicitly separates parsed numeric speaker candidates from unresolved fallback
-    placeholders (`unknown_*`) so unresolved rows are never misrepresented as a
-    verified speaker-disjoint split (see docs/vaani-audit.md).
+    Explicitly separates `parsed_candidate_ids_disjoint` (numeric 6th filename field
+    separation) from `speaker_disjoint_verified` (which stays False unless verified
+    full-VAANI speakerID provenance is established; see docs/vaani-audit.md).
     """
-    train_spks = {str(r[speaker_key]) for r in train_records}
-    val_spks = {str(r[speaker_key]) for r in val_records}
+    train_spks = {str(r.get(speaker_key)) for r in train_records if r.get(speaker_key) is not None}
+    val_spks = {str(r.get(speaker_key)) for r in val_records if r.get(speaker_key) is not None}
     overlap = train_spks & val_spks
 
-    train_parsed_spks = {s for s in train_spks if not is_unresolved_speaker_id(s)}
-    val_parsed_spks = {s for s in val_spks if not is_unresolved_speaker_id(s)}
+    train_parsed_spks = {
+        str(r.get(speaker_key))
+        for r in train_records
+        if not is_unresolved_speaker_id(r.get(speaker_key))
+    }
+    val_parsed_spks = {
+        str(r.get(speaker_key))
+        for r in val_records
+        if not is_unresolved_speaker_id(r.get(speaker_key))
+    }
     parsed_overlap = train_parsed_spks & val_parsed_spks
 
     train_unresolved_clips = sum(
-        1 for r in train_records if is_unresolved_speaker_id(str(r[speaker_key]))
+        1 for r in train_records if is_unresolved_speaker_id(r.get(speaker_key))
     )
     val_unresolved_clips = sum(
-        1 for r in val_records if is_unresolved_speaker_id(str(r[speaker_key]))
+        1 for r in val_records if is_unresolved_speaker_id(r.get(speaker_key))
     )
 
     train_basenames = {
@@ -444,6 +478,10 @@ def summarize_split(
         Path(str(r["audio_path"])).name for r in val_records if r.get("audio_path")
     }
     audio_basename_overlap = len(train_basenames & val_basenames)
+
+    train_hashes = {str(r["audio_sha256"]) for r in train_records if r.get("audio_sha256")}
+    val_hashes = {str(r["audio_sha256"]) for r in val_records if r.get("audio_sha256")}
+    audio_hash_overlap = len(train_hashes & val_hashes)
 
     train_ref_images = {
         str(r["reference_image"]) for r in train_records if r.get("reference_image")
@@ -465,6 +503,14 @@ def summarize_split(
     train_dist_counts = dict(sorted(Counter(r.get(district_key, "unknown") for r in train_records).items()))
     val_dist_counts = dict(sorted(Counter(r.get(district_key, "unknown") for r in val_records).items()))
 
+    parsed_candidate_ids_disjoint = (
+        len(train_records) > 0
+        and len(val_records) > 0
+        and len(parsed_overlap) == 0
+        and train_unresolved_clips == 0
+        and val_unresolved_clips == 0
+    )
+
     return {
         "split_policy": split_policy,
         "train_clips": len(train_records),
@@ -477,12 +523,10 @@ def summarize_split(
         "parsed_speaker_overlap": len(parsed_overlap),
         "train_unresolved_speaker_clips": train_unresolved_clips,
         "val_unresolved_speaker_clips": val_unresolved_clips,
-        "speaker_disjoint_verified": (
-            len(parsed_overlap) == 0
-            and train_unresolved_clips == 0
-            and val_unresolved_clips == 0
-        ),
+        "parsed_candidate_ids_disjoint": parsed_candidate_ids_disjoint,
+        "speaker_disjoint_verified": bool(speaker_ids_verified and parsed_candidate_ids_disjoint),
         "audio_basename_overlap": audio_basename_overlap,
+        "audio_hash_overlap": audio_hash_overlap,
         "reference_image_overlap_distinct": len(ref_image_overlap),
         "val_clips_with_seen_reference_image": val_seen_ref_image_clips,
         "train_hours": round(train_sec / 3600.0, 4),

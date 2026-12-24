@@ -283,6 +283,100 @@ def test_summarize_split_flags_unresolved_fallback_ids_and_reference_image_overl
     assert summary["val_clips_with_seen_reference_image"] == 1
     assert summary["val_district_counts"] == {"Churu": 1, "Nagaur": 1}
 
-    # Removing unresolved clips makes speaker_disjoint_verified True
-    verified_summary = summarize_split([train[0]], [val[0]], split_policy="official")
+    # Numeric 6th-field separation alone proves parsed_candidate_ids_disjoint, NOT speaker_disjoint_verified
+    # until full-VAANI speakerID provenance is established (docs/vaani-audit.md).
+    candidate_summary = summarize_split([train[0]], [val[0]], split_policy="official")
+    assert candidate_summary["parsed_candidate_ids_disjoint"] is True
+    assert candidate_summary["speaker_disjoint_verified"] is False
+
+    verified_summary = summarize_split(
+        [train[0]], [val[0]], split_policy="official", speaker_ids_verified=True
+    )
     assert verified_summary["speaker_disjoint_verified"] is True
+
+
+def test_summarize_split_rejects_empty_and_none_speaker_ids():
+    empty_summary = summarize_split([], [], split_policy="official", speaker_ids_verified=True)
+    assert empty_summary["parsed_candidate_ids_disjoint"] is False
+    assert empty_summary["speaker_disjoint_verified"] is False
+
+    train = [{"speaker_id": None, "audio_path": "a.wav", "duration": 2.0}]
+    val = [{"speaker_id": "222999", "audio_path": "b.wav", "duration": 2.0}]
+    none_summary = summarize_split(train, val, split_policy="official", speaker_ids_verified=True)
+    assert none_summary["train_unresolved_speaker_clips"] == 1
+    assert none_summary["parsed_candidate_ids_disjoint"] is False
+    assert none_summary["speaker_disjoint_verified"] is False
+
+
+def test_partition_scoped_fallback_ids_prevent_fake_overlap():
+    row_a = {
+        "audio": {
+            "array": np.zeros(16000, dtype=np.float32),
+            "sampling_rate": 16000,
+            "path": "IISc_VaaniProject_S_Rajasthan_Churu_alphaTag_1001_x.wav",
+        },
+        "language": "Marwari",
+        "district": "Churu",
+        "transcript": "आज नागौर मंडी में जीरा भाव",
+    }
+    row_b = {
+        "audio": {
+            "array": np.ones(16000, dtype=np.float32) * 0.1,
+            "sampling_rate": 16000,
+            "path": "IISc_VaaniProject_S_Rajasthan_Churu_alphaTag_1002_x.wav",
+        },
+        "language": "Marwari",
+        "district": "Churu",
+        "transcript": "मेड़ता मंडी में ईसबगोल भाव",
+    }
+    train_recs, _ = clean_and_filter_vaani_rows([row_a], partition="train")
+    val_recs, _ = clean_and_filter_vaani_rows([row_b], partition="validation")
+    assert train_recs[0]["speaker_id"] == "unknown_train_Churu_0"
+    assert val_recs[0]["speaker_id"] == "unknown_validation_Churu_0"
+
+    summary = summarize_split(train_recs, val_recs, split_policy="official")
+    assert summary["speaker_overlap"] == 0
+    assert summary["audio_hash_overlap"] == 0
+
+
+def test_clean_and_filter_handles_malformed_transcript_empty_bytes_and_nonfinite_audio(tmp_path):
+    import soundfile as sf
+
+    wav_path = tmp_path / "IISc_VaaniProject_S_Rajasthan_Nagaur_111812_1001_x.wav"
+    sf.write(str(wav_path), np.ones(16000, dtype=np.float32) * 0.2, 16000)
+
+    # Empty bytes should fall back to valid file path
+    wav, sr, path = extract_audio({"bytes": b"", "path": str(wav_path)}, target_sr=16_000)
+    assert sr == 16_000 and len(wav) == 16_000 and path == str(wav_path)
+
+    nan_wav = np.zeros(16000, dtype=np.float32)
+    nan_wav[100] = np.nan
+    rows = [
+        {
+            "audio": {"array": np.ones(16000, dtype=np.float32) * 0.3, "sampling_rate": 16000, "path": "a.wav"},
+            "transcript": 12345,  # truthy non-string should not crash regex
+        },
+        {
+            "audio": {"array": nan_wav, "sampling_rate": 16000, "path": "b.wav"},
+            "transcript": "नागौर मंडी भाव",
+        },
+        {
+            "audio": {"bytes": b"", "path": str(wav_path)},
+            "language": "Marwari",
+            "district": "Nagaur",
+            "transcript": "नागौर मंडी भाव",
+        },
+    ]
+    cleaned, stats = clean_and_filter_vaani_rows(rows, partition="train")
+    assert len(cleaned) == 1
+    assert stats["dropped_empty_or_short"] == 1
+    assert stats["dropped_nonfinite_audio"] == 1
+    assert cleaned[0]["audio_sha256"]
+
+    # Renamed duplicate waveform must be caught via audio_hash_overlap
+    dup_rec = dict(cleaned[0])
+    dup_rec["audio_path"] = "IISc_VaaniProject_S_Rajasthan_Nagaur_222999_9999_renamed.wav"
+    dup_rec["speaker_id"] = "222999"
+    summary = summarize_split(cleaned, [dup_rec], split_policy="official")
+    assert summary["audio_basename_overlap"] == 0
+    assert summary["audio_hash_overlap"] == 1

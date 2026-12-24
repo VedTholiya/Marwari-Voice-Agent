@@ -33,6 +33,7 @@ import contextlib
 import json
 import math
 import random
+import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -289,21 +290,24 @@ def build_sft_example(
     prompt_ids = tokenizer.encode(prompt_str, add_special_tokens=False)
     full_ids = tokenizer.encode(full_str, add_special_tokens=False)
 
-    assert (
-        full_ids[: len(prompt_ids)] == prompt_ids
-    ), "Boundary merge detected between prompt and assistant tokens!"
+    if full_ids[: len(prompt_ids)] != prompt_ids:
+        raise ValueError("Boundary merge detected between prompt and assistant tokens!")
+
+    # Reject truncated assistant targets rather than training on cut tool JSON or skewing BPB
+    if len(full_ids) > max_seq_len:
+        return None
 
     labels = [-100] * len(prompt_ids) + full_ids[len(prompt_ids) :]
-
-    if len(full_ids) > max_seq_len:
-        full_ids = full_ids[:max_seq_len]
-        labels = labels[:max_seq_len]
 
     supervised_tokens = sum(1 for lab in labels if lab != -100)
     if supervised_tokens == 0:
         return None
 
-    assistant_utf8_bytes = len(messages[-1]["content"].encode("utf-8"))
+    # Measure UTF-8 bytes of the exact supervised span (including <end_of_turn> suffix)
+    supervised_span = (
+        full_str[len(prompt_str) :] if full_str.startswith(prompt_str) else messages[-1]["content"]
+    )
+    assistant_utf8_bytes = len(supervised_span.encode("utf-8"))
     return {
         "input_ids": full_ids,
         "attention_mask": [1] * len(full_ids),
@@ -409,6 +413,118 @@ def _autocast_ctx(device: str, autocast_dtype: Optional[torch.dtype]):
     return torch.amp.autocast(device_type="cuda", dtype=autocast_dtype)
 
 
+def _load_pretrained_with_dtype(model_cls: Any, model_id: str, dtype: torch.dtype, **kwargs: Any) -> Any:
+    """Pass `dtype=` on transformers >= 4.56 / 5.x and `torch_dtype=` on older 4.x releases."""
+    import transformers
+
+    parts = transformers.__version__.split(".")
+    try:
+        major_minor = (int(parts[0]), int(parts[1]))
+    except (IndexError, ValueError):
+        major_minor = (5, 0)
+    dtype_kw = "dtype" if major_minor >= (4, 56) else "torch_dtype"
+    return model_cls.from_pretrained(model_id, **{dtype_kw: dtype, **kwargs})
+
+
+def _microbatch_window_size(batch_idx: int, total_batches: int, grad_accum: int) -> int:
+    window_start = ((batch_idx - 1) // grad_accum) * grad_accum
+    return min(grad_accum, total_batches - window_start)
+
+
+def build_gemma_lora_config(lora_r: int, lora_alpha: int) -> Any:
+    """
+    Build LoRA config restricted to language-model projections.
+    Excludes `vision_tower` so multimodal Gemma-3-4B-IT never gets dead SigLIP vision adapters.
+    """
+    from peft import LoraConfig
+
+    return LoraConfig(
+        r=lora_r,
+        lora_alpha=lora_alpha,
+        target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+        exclude_modules=".*vision_tower.*",
+        lora_dropout=0.05,
+        bias="none",
+        task_type="CAUSAL_LM",
+    )
+
+
+def _record_fingerprint(rec: Dict[str, Any]) -> str:
+    """Canonical fingerprint for detecting exact train/val example overlap."""
+    return json.dumps(rec, sort_keys=True, ensure_ascii=False)
+
+
+def resolve_sft_records(
+    mode: str,
+    train_jsonl: Optional[str],
+    val_jsonl: Optional[str],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    Load disjoint train/val records with strict leakage and production-mode guards.
+    Production (`lora_bf16`) requires explicit, distinct, non-overlapping `--train-jsonl` AND `--val-jsonl`.
+    """
+    if val_jsonl and not train_jsonl:
+        raise ValueError("--val-jsonl cannot be provided without --train-jsonl.")
+    if mode == "lora_bf16":
+        if not train_jsonl:
+            raise ValueError("--mode lora_bf16 requires --train-jsonl (built-in dummy examples are dryrun-only).")
+        if not val_jsonl:
+            raise ValueError("--mode lora_bf16 requires an explicit disjoint --val-jsonl.")
+
+    if train_jsonl:
+        train_path = Path(train_jsonl)
+        all_train = load_jsonl(train_path)
+        if val_jsonl:
+            val_path = Path(val_jsonl)
+            if train_path.resolve() == val_path.resolve():
+                raise ValueError("--train-jsonl and --val-jsonl cannot point to the same file.")
+            val_recs = load_jsonl(val_path)
+            train_fps = {_record_fingerprint(r) for r in all_train}
+            val_fps = {_record_fingerprint(r) for r in val_recs}
+            overlap = train_fps & val_fps
+            if overlap:
+                raise ValueError(
+                    f"Detected {len(overlap)} overlapping example(s) between --train-jsonl and --val-jsonl."
+                )
+            return all_train, val_recs
+        if len(all_train) < 2:
+            raise ValueError("Need at least 2 records in --train-jsonl to split disjoint validation.")
+        val_n = min(len(all_train) - 1, max(1, len(all_train) // 10))
+        return all_train[:-val_n], all_train[-val_n:]
+
+    # Built-in 20 farmer examples (16 train / 4 val) for fast zero-dependency dry runs
+    return DUMMY_FARMER_EXAMPLES[:16], DUMMY_FARMER_EXAMPLES[16:]
+
+
+def compute_training_schedule(
+    num_batches: int,
+    grad_accum: int,
+    epochs: Optional[int],
+    max_steps: Optional[int],
+    mode: str,
+    warmup_ratio: float = 0.05,
+) -> Tuple[int, int, int]:
+    """Compute `(epochs, total_opt_steps, warmup_steps)` ensuring `--max-steps` is actually reachable."""
+    if num_batches <= 0:
+        raise ValueError(f"num_batches must be positive, got {num_batches}")
+    if grad_accum <= 0:
+        raise ValueError(f"grad_accum must be positive, got {grad_accum}")
+    if epochs is not None and epochs <= 0:
+        raise ValueError(f"--epochs must be positive, got {epochs}")
+    if max_steps is not None and max_steps <= 0:
+        raise ValueError(f"--max-steps must be positive, got {max_steps}")
+
+    steps_per_epoch = max(1, math.ceil(num_batches / grad_accum))
+    if epochs is None:
+        if max_steps is not None:
+            epochs = max(1, math.ceil(max_steps / steps_per_epoch))
+        else:
+            epochs = 1 if mode == "dryrun" else 3
+    total_opt_steps = max_steps if max_steps is not None else steps_per_epoch * epochs
+    warmup_steps = int(total_opt_steps * warmup_ratio) if total_opt_steps >= 10 else 0
+    return epochs, total_opt_steps, warmup_steps
+
+
 @torch.no_grad()
 def evaluate_sft(
     model: Any,
@@ -435,16 +551,26 @@ def evaluate_sft(
 
         with _autocast_ctx(device, autocast_dtype):
             out = model(input_ids=input_ids, attention_mask=attention_mask, labels=labels)
+        if not torch.isfinite(out.loss):
+            raise RuntimeError(f"Non-finite validation loss encountered: {out.loss}")
 
         total_nll_nats += float(out.loss.item()) * n_tokens
         total_supervised_tokens += n_tokens
         total_utf8_bytes += int(batch["assistant_utf8_bytes"])
 
-    mean_ce = total_nll_nats / max(1, total_supervised_tokens)
-    bpb = compute_bpb(total_nll_nats, total_utf8_bytes)
-
     if was_training:
         model.train()
+
+    if total_supervised_tokens == 0 or total_utf8_bytes == 0:
+        raise ValueError(
+            "Validation split produced zero supervised tokens or bytes "
+            f"(tokens={total_supervised_tokens}, bytes={total_utf8_bytes})."
+        )
+
+    mean_ce = total_nll_nats / total_supervised_tokens
+    bpb = compute_bpb(total_nll_nats, total_utf8_bytes)
+    if not (math.isfinite(mean_ce) and math.isfinite(bpb)):
+        raise RuntimeError(f"Non-finite validation metrics: ce={mean_ce}, bpb={bpb}")
 
     return {
         "val_ce_loss": round(mean_ce, 5),
@@ -454,13 +580,27 @@ def evaluate_sft(
 
 
 def train_sft(args: argparse.Namespace) -> Dict[str, Any]:
-    from peft import LoraConfig, get_peft_model
+    from peft import get_peft_model
     from transformers import AutoModelForCausalLM, AutoTokenizer, get_cosine_schedule_with_warmup
+
+    if args.batch_size <= 0:
+        raise ValueError(f"--batch-size must be positive, got {args.batch_size}")
+    if args.grad_accum <= 0:
+        raise ValueError(f"--grad-accum must be positive, got {args.grad_accum}")
+    if args.epochs is not None and args.epochs <= 0:
+        raise ValueError(f"--epochs must be positive, got {args.epochs}")
+    if args.max_steps is not None and args.max_steps <= 0:
+        raise ValueError(f"--max-steps must be positive, got {args.max_steps}")
 
     seed_everything(args.seed)
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     best_dir = out_dir / "best_adapter"
+
+    if args.push_to_hub:
+        from src.asr.train_whisper import verify_hub_write_access
+
+        verify_hub_write_access(args.hub_repo, private=not args.public_hub)
 
     device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
     use_cuda = device.startswith("cuda")
@@ -470,6 +610,8 @@ def train_sft(args: argparse.Namespace) -> Dict[str, Any]:
         base_dtype = torch.float32
         autocast_dtype = None
     elif args.dtype == "bf16":
+        if use_cuda and not bf16_ok:
+            raise RuntimeError("--dtype bf16 requested on a GPU without native BF16 support.")
         base_dtype = torch.bfloat16
         autocast_dtype = torch.bfloat16 if use_cuda else None
     elif args.dtype == "fp16":
@@ -499,17 +641,13 @@ def train_sft(args: argparse.Namespace) -> Dict[str, Any]:
         f"input_field={args.input_field} | base_dtype={base_dtype} | autocast={autocast_dtype}"
     )
 
+    train_recs, val_recs = resolve_sft_records(
+        mode=args.mode, train_jsonl=args.train_jsonl, val_jsonl=args.val_jsonl
+    )
+
     tokenizer = AutoTokenizer.from_pretrained(args.model_id)
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token_id = tokenizer.eos_token_id
-
-    if args.train_jsonl:
-        train_recs = load_jsonl(Path(args.train_jsonl))
-        val_recs = load_jsonl(Path(args.val_jsonl)) if args.val_jsonl else train_recs[-max(2, len(train_recs) // 10) :]
-    else:
-        # Built-in 20 farmer examples (16 train / 4 val) for fast zero-dependency dry runs
-        train_recs = DUMMY_FARMER_EXAMPLES[:16]
-        val_recs = DUMMY_FARMER_EXAMPLES[16:]
 
     train_ds = FarmerSFTDataset(
         train_recs,
@@ -523,15 +661,24 @@ def train_sft(args: argparse.Namespace) -> Dict[str, Any]:
         input_field=args.input_field,
         max_seq_len=args.max_seq_len,
     )
-    print(f"[data] Ready: train={len(train_ds)}, val={len(val_ds)}")
+    if len(train_ds) == 0 or len(val_ds) == 0:
+        raise ValueError(
+            f"Retained SFT splits must be non-empty (got train={len(train_ds)}, val={len(val_ds)}, "
+            f"dropped_truncated=({train_ds.dropped_truncated}, {val_ds.dropped_truncated}))"
+        )
+    print(
+        f"[data] Ready: train={len(train_ds)}, val={len(val_ds)} "
+        f"(dropped >{args.max_seq_len} tokens: train={train_ds.dropped_truncated}, val={val_ds.dropped_truncated})"
+    )
 
     collator = CausalLMSFTCollator(pad_token_id=tokenizer.pad_token_id)
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, collate_fn=collator)
     val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, collate_fn=collator)
 
-    model = AutoModelForCausalLM.from_pretrained(
+    model = _load_pretrained_with_dtype(
+        AutoModelForCausalLM,
         args.model_id,
-        dtype=base_dtype,
+        base_dtype,
         attn_implementation="sdpa",
     )
     model.config.use_cache = False
@@ -543,14 +690,7 @@ def train_sft(args: argparse.Namespace) -> Dict[str, Any]:
 
     lora_r = args.lora_r if args.lora_r is not None else (16 if args.mode == "dryrun" else 32)
     lora_alpha = args.lora_alpha if args.lora_alpha is not None else lora_r * 2
-    lora_cfg = LoraConfig(
-        r=lora_r,
-        lora_alpha=lora_alpha,
-        target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
-        lora_dropout=0.05,
-        bias="none",
-        task_type="CAUSAL_LM",
-    )
+    lora_cfg = build_gemma_lora_config(lora_r=lora_r, lora_alpha=lora_alpha)
     model = get_peft_model(model, lora_cfg)
     # Keep trainable LoRA weights in FP32 so small AdamW updates never suffer BF16 rounding stagnation
     for p in model.parameters():
@@ -559,10 +699,14 @@ def train_sft(args: argparse.Namespace) -> Dict[str, Any]:
     model.print_trainable_parameters()
     model.to(device)
 
-    epochs = args.epochs if args.epochs is not None else (1 if args.mode == "dryrun" else 3)
-    steps_per_epoch = max(1, math.ceil(len(train_loader) / args.grad_accum))
-    total_opt_steps = args.max_steps if args.max_steps is not None else steps_per_epoch * epochs
-    warmup_steps = max(1, int(total_opt_steps * args.warmup_ratio)) if total_opt_steps > 2 else 0
+    epochs, total_opt_steps, warmup_steps = compute_training_schedule(
+        num_batches=len(train_loader),
+        grad_accum=args.grad_accum,
+        epochs=args.epochs,
+        max_steps=args.max_steps,
+        mode=args.mode,
+        warmup_ratio=args.warmup_ratio,
+    )
 
     trainable_params = [p for p in model.parameters() if p.requires_grad]
     optimizer = torch.optim.AdamW(trainable_params, lr=args.lr, weight_decay=args.weight_decay)
@@ -576,8 +720,12 @@ def train_sft(args: argparse.Namespace) -> Dict[str, Any]:
     print(f"[eval epoch=0] val_ce={base_val['val_ce_loss']:.4f} | val_bpb={base_val['val_bpb']:.4f}")
     history.append({"epoch": 0, "train_loss": None, "val": base_val})
 
-    best_val_ce = base_val["val_ce_loss"]
+    baseline_val_ce = base_val["val_ce_loss"]
+    best_val_ce = float("inf")
+    best_epoch = 0
+    saved_this_run = False
     global_opt_step = 0
+    consecutive_skips = 0
     t_start = time.time()
 
     for epoch in range(1, epochs + 1):
@@ -585,29 +733,38 @@ def train_sft(args: argparse.Namespace) -> Dict[str, Any]:
         optimizer.zero_grad(set_to_none=True)
         running_loss = 0.0
         micro_steps = 0
+        total_batches = len(train_loader)
 
         for batch_idx, batch in enumerate(train_loader, start=1):
             input_ids = batch["input_ids"].to(device)
             attention_mask = batch["attention_mask"].to(device)
             labels = batch["labels"].to(device)
 
+            window_size = _microbatch_window_size(batch_idx, total_batches, args.grad_accum)
             with _autocast_ctx(device, autocast_dtype):
                 out = model(input_ids=input_ids, attention_mask=attention_mask, labels=labels)
-                loss = out.loss / args.grad_accum
+                raw_loss = out.loss
+                if not torch.isfinite(raw_loss):
+                    raise RuntimeError(f"Non-finite SFT training loss at epoch={epoch}, batch={batch_idx}: {raw_loss}")
+                loss = raw_loss / window_size
 
             if use_grad_scaler:
                 scaler.scale(loss).backward()
             else:
                 loss.backward()
 
-            running_loss += float(loss.item() * args.grad_accum)
+            running_loss += float(raw_loss.item())
             micro_steps += 1
 
-            is_update = (batch_idx % args.grad_accum == 0) or (batch_idx == len(train_loader))
+            is_update = (batch_idx % args.grad_accum == 0) or (batch_idx == total_batches)
             if is_update:
                 if use_grad_scaler:
                     scaler.unscale_(optimizer)
-                torch.nn.utils.clip_grad_norm_(trainable_params, args.max_grad_norm)
+                grad_norm = torch.nn.utils.clip_grad_norm_(trainable_params, args.max_grad_norm)
+                if not use_grad_scaler and not torch.isfinite(grad_norm):
+                    raise RuntimeError(
+                        f"Non-finite gradient norm in unscaled BF16/FP32 at epoch={epoch}, batch={batch_idx}: {grad_norm}"
+                    )
                 if use_grad_scaler:
                     scale_before = scaler.get_scale()
                     scaler.step(optimizer)
@@ -616,12 +773,17 @@ def train_sft(args: argparse.Namespace) -> Dict[str, Any]:
                 else:
                     optimizer.step()
                     step_ran = True
+                optimizer.zero_grad(set_to_none=True)
                 if step_ran:
                     scheduler.step()
-                optimizer.zero_grad(set_to_none=True)
-                global_opt_step += 1
+                    global_opt_step += 1
+                    consecutive_skips = 0
+                else:
+                    consecutive_skips += 1
+                    if consecutive_skips >= 10:
+                        raise RuntimeError("Aborting: 10 consecutive FP16 GradScaler overflow steps.")
 
-                if global_opt_step == 1 or global_opt_step % args.log_every == 0:
+                if step_ran and (global_opt_step == 1 or global_opt_step % args.log_every == 0):
                     mem_str = (
                         f" | VRAM={torch.cuda.memory_allocated() / 1e9:.2f} GB "
                         f"(peak={torch.cuda.max_memory_allocated() / 1e9:.2f} GB)"
@@ -644,43 +806,63 @@ def train_sft(args: argparse.Namespace) -> Dict[str, Any]:
         )
         history.append({"epoch": epoch, "train_loss": round(avg_train_loss, 5), "val": val_metrics})
 
-        if val_metrics["val_ce_loss"] <= best_val_ce or not best_dir.exists():
-            best_val_ce = min(best_val_ce, val_metrics["val_ce_loss"])
-            best_dir.mkdir(parents=True, exist_ok=True)
-            model.save_pretrained(best_dir)
-            tokenizer.save_pretrained(best_dir)
-            print(f"  ✓ Saved best adapter -> {best_dir}")
+        if global_opt_step > 0 and ((not saved_this_run) or val_metrics["val_ce_loss"] <= best_val_ce):
+            best_val_ce = val_metrics["val_ce_loss"]
+            best_epoch = epoch
+            from src.asr.train_whisper import _atomic_save_dir
+
+            def _write_adapter(staging_dir: Path) -> None:
+                model.save_pretrained(staging_dir)
+                tokenizer.save_pretrained(staging_dir)
+
+            _atomic_save_dir(best_dir, _write_adapter)
+            saved_this_run = True
+            print(f"  ✓ Saved best adapter -> {best_dir} (epoch={epoch}, val_ce={best_val_ce:.4f})")
 
         if args.max_steps is not None and global_opt_step >= args.max_steps:
             break
 
+    if global_opt_step == 0 or not saved_this_run:
+        raise RuntimeError(
+            f"SFT completed without valid parameter updates or saved adapter "
+            f"(global_opt_steps={global_opt_step}, saved_this_run={saved_this_run})."
+        )
+    if args.max_steps is not None and global_opt_step < args.max_steps:
+        raise RuntimeError(
+            f"Requested --max-steps {args.max_steps} but completed only {global_opt_step} optimizer updates."
+        )
+
     payload = {
         "model_id": args.model_id,
         "mode": args.mode,
+        "actual_base_dtype": str(base_dtype),
+        "actual_autocast_dtype": str(autocast_dtype) if autocast_dtype else "fp32",
         "input_field": args.input_field,
         "lora_r": lora_r,
         "lora_alpha": lora_alpha,
         "global_opt_steps": global_opt_step,
+        "baseline_val_ce": round(baseline_val_ce, 5),
         "best_val_ce": round(best_val_ce, 5),
+        "best_epoch": best_epoch,
+        "improved_over_baseline": bool(best_val_ce < baseline_val_ce),
         "elapsed_minutes": round((time.time() - t_start) / 60.0, 2),
         "history": history,
     }
     metrics_path = out_dir / "sft_metrics.json"
-    metrics_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    metrics_path.write_text(
+        json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False),
+        encoding="utf-8",
+    )
 
     if args.push_to_hub:
-        from huggingface_hub import HfApi
+        from src.asr.train_whisper import push_artifacts_to_hub
 
-        api = HfApi()
-        api.create_repo(repo_id=args.hub_repo, repo_type="model", private=not args.public_hub, exist_ok=True)
-        api.upload_folder(folder_path=str(best_dir), repo_id=args.hub_repo, repo_type="model")
-        api.upload_file(
-            path_or_fileobj=str(metrics_path),
-            path_in_repo=f"artifacts/{metrics_path.name}",
-            repo_id=args.hub_repo,
-            repo_type="model",
+        push_artifacts_to_hub(
+            best_checkpoint_dir=best_dir,
+            artifact_files=[metrics_path],
+            hub_repo=args.hub_repo,
+            private=not args.public_hub,
         )
-        print(f"✓ Pushed adapter + metrics to https://huggingface.co/{args.hub_repo}")
 
     return payload
 
