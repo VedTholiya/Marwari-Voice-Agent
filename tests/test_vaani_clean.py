@@ -224,3 +224,65 @@ def test_speaker_disjoint_split_never_splits_multilanguage_speaker():
     train_spks = {r["speaker_id"] for r in train}
     val_spks = {r["speaker_id"] for r in val}
     assert not (train_spks & val_spks)
+
+
+def test_summarize_split_flags_unresolved_fallback_ids_and_reference_image_overlap():
+    from src.data.vaani_clean import parse_raw_sixth_field
+
+    alpha_path = "IISc_VaaniProject_S_Rajasthan_Churu_alphaTag_1001_x.wav"
+    assert parse_raw_sixth_field(alpha_path) == "alphaTag"
+    assert parse_speaker_id(alpha_path, fallback_district="Churu", fallback_idx=3) == "unknown_Churu_3"
+
+    train = [
+        {
+            "speaker_id": "111812",
+            "audio_path": "IISc_VaaniProject_S_Rajasthan_Nagaur_111812_1_x.wav",
+            "reference_image": "img_shared.jpg",
+            "language": "Marwari",
+            "district": "Nagaur",
+            "duration": 5.0,
+        },
+        {
+            "speaker_id": "unknown_Churu_0",
+            "audio_path": alpha_path,
+            "reference_image": "img_train_only.jpg",
+            "language": "Marwari",
+            "district": "Churu",
+            "duration": 4.0,
+        },
+    ]
+    val = [
+        {
+            "speaker_id": "222999",
+            "audio_path": "IISc_VaaniProject_S_Rajasthan_Nagaur_222999_2_x.wav",
+            "reference_image": "img_shared.jpg",
+            "language": "Marwari",
+            "district": "Nagaur",
+            "duration": 6.0,
+        },
+        {
+            "speaker_id": "unknown_Churu_9",
+            "audio_path": "IISc_VaaniProject_S_Rajasthan_Churu_alphaTag_1002_x.wav",
+            "reference_image": "img_val_only.jpg",
+            "language": "Marwari",
+            "district": "Churu",
+            "duration": 3.0,
+        },
+    ]
+
+    summary = summarize_split(train, val, split_policy="official")
+    assert summary["split_policy"] == "official"
+    assert summary["speaker_overlap"] == 0
+    assert summary["parsed_speaker_overlap"] == 0
+    assert summary["train_unresolved_speaker_clips"] == 1
+    assert summary["val_unresolved_speaker_clips"] == 1
+    # Unresolved fallback placeholders MUST prevent claiming verified speaker separation
+    assert summary["speaker_disjoint_verified"] is False
+    assert summary["audio_basename_overlap"] == 0
+    assert summary["reference_image_overlap_distinct"] == 1
+    assert summary["val_clips_with_seen_reference_image"] == 1
+    assert summary["val_district_counts"] == {"Churu": 1, "Nagaur": 1}
+
+    # Removing unresolved clips makes speaker_disjoint_verified True
+    verified_summary = summarize_split([train[0]], [val[0]], split_policy="official")
+    assert verified_summary["speaker_disjoint_verified"] is True

@@ -30,14 +30,16 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import gc
 import json
 import math
 import os
 import random
 import time
+from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 import torch
@@ -129,6 +131,8 @@ class WhisperVAANIDataset(Dataset):
             "labels": rec["labels"],
             "transcript": rec["transcript"],
             "speaker_id": rec["speaker_id"],
+            "speaker_id_status": rec.get("speaker_id_status", "unknown"),
+            "reference_image": rec.get("reference_image"),
             "language": rec.get("language", "unknown"),
             "district": rec.get("district", "unknown"),
             "duration": float(rec.get("duration", 0.0)),
@@ -163,11 +167,68 @@ class WhisperDataCollator:
         if self.include_metadata:
             batch["transcripts"] = [f["transcript"] for f in features]
             batch["speaker_ids"] = [f["speaker_id"] for f in features]
+            batch["speaker_id_statuses"] = [f.get("speaker_id_status", "unknown") for f in features]
+            batch["reference_images"] = [f.get("reference_image") for f in features]
             batch["languages"] = [f["language"] for f in features]
             batch["districts"] = [f["district"] for f in features]
             batch["durations"] = [f["duration"] for f in features]
 
         return batch
+
+
+def _load_vaani_partition(
+    dataset_id: str,
+    subsets: Sequence[str],
+    split_name: str,
+    max_clips_per_lang: Optional[int],
+    token: Any,
+    strict_speaker_id: bool = False,
+) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
+    """Load and clean one official HF split (`train`, `validation`, or `test`) across subsets."""
+    from datasets import Audio, load_dataset
+
+    use_streaming = max_clips_per_lang is not None
+    raw_rows: List[Dict[str, Any]] = []
+    for lang in subsets:
+        print(
+            f"[data] Loading {dataset_id} subset={lang!r} split={split_name!r} "
+            f"(streaming={use_streaming}, max_clips={max_clips_per_lang})..."
+        )
+        ds = load_dataset(
+            dataset_id,
+            lang,
+            split=split_name,
+            streaming=use_streaming,
+            token=token,
+        ).cast_column("audio", Audio(decode=False))
+
+        if max_clips_per_lang is not None:
+            it = iter(ds)
+            try:
+                for idx, row in enumerate(it):
+                    if idx >= max_clips_per_lang:
+                        break
+                    raw_rows.append(row)
+            finally:
+                close_fn = getattr(it, "close", None)
+                if callable(close_fn):
+                    close_fn()
+                del it
+        else:
+            for row in ds:
+                raw_rows.append(row)
+        del ds
+    if use_streaming:
+        gc.collect()
+
+    return clean_and_filter_vaani_rows(
+        raw_rows,
+        min_duration_sec=0.5,
+        max_duration_sec=29.5,
+        target_sr=16_000,
+        strict_speaker_id=strict_speaker_id,
+        keep_audio_array=True,
+    )
 
 
 def load_vaani_splits(
@@ -177,62 +238,124 @@ def load_vaani_splits(
     max_clips_per_lang: Optional[int] = None,
     hf_token: Optional[str] = None,
     dataset_id: str = DEFAULT_VAANI_DATASET,
-) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, Any]]:
+    split_policy: str = "official",
+    load_test: bool = False,
+    strict_speaker_id: bool = False,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, Any]]:
     """
-    Stream (for dryrun) or load (for full training) VAANI Marwari + Rajasthani with
-    `Audio(decode=False)`, clean transcripts, and create a strict speaker-disjoint split.
-    """
-    from datasets import Audio, load_dataset
+    Load VAANI Marwari + Rajasthani with `Audio(decode=False)` and clean transcripts.
 
+    Split policies:
+      - `official` (default): uses the publisher's `train` / `validation` (and optional `test`)
+        partitions directly, logging exact audio-basename overlap, parsed numeric candidate
+        speaker overlap, unresolved fallback counts, district counts, and `referenceImage`
+        overlap without mislabeling unresolved filenames as speaker-disjoint.
+      - `speaker_disjoint`: splits `train` via `speaker_disjoint_split`. Only sets
+        `speaker_disjoint_verified=True` when zero unresolved fallback IDs exist.
+    """
     token = hf_token or os.environ.get("HF_TOKEN") or True
-    use_streaming = max_clips_per_lang is not None
+    test_records: List[Dict[str, Any]] = []
 
-    raw_rows: List[Dict[str, Any]] = []
-    for lang in subsets:
-        print(
-            f"[data] Loading {dataset_id} subset={lang!r} "
-            f"(streaming={use_streaming}, max_clips={max_clips_per_lang})..."
-        )
-        ds = load_dataset(
-            dataset_id,
-            lang,
-            split="train",
-            streaming=use_streaming,
+    if split_policy == "official":
+        train_records, train_filter = _load_vaani_partition(
+            dataset_id=dataset_id,
+            subsets=subsets,
+            split_name="train",
+            max_clips_per_lang=max_clips_per_lang,
             token=token,
-        ).cast_column("audio", Audio(decode=False))
+            strict_speaker_id=strict_speaker_id,
+        )
+        val_cap = (
+            min(max_clips_per_lang, max(4, int(max_clips_per_lang * 0.5)))
+            if max_clips_per_lang is not None
+            else None
+        )
+        val_records, val_filter = _load_vaani_partition(
+            dataset_id=dataset_id,
+            subsets=subsets,
+            split_name="validation",
+            max_clips_per_lang=val_cap,
+            token=token,
+            strict_speaker_id=strict_speaker_id,
+        )
+        filter_stats: Dict[str, Any] = {"train": train_filter, "validation": val_filter}
 
-        if max_clips_per_lang is not None:
-            for idx, row in enumerate(ds):
-                if idx >= max_clips_per_lang:
-                    break
-                raw_rows.append(row)
-        else:
-            for row in ds:
-                raw_rows.append(row)
+        summary = summarize_split(train_records, val_records, split_policy="official")
+        assert summary["audio_basename_overlap"] == 0, (
+            f"FATAL: exact audio basename overlap between train and validation: "
+            f"{summary['audio_basename_overlap']}"
+        )
 
-    cleaned, filter_stats = clean_and_filter_vaani_rows(
-        raw_rows,
-        min_duration_sec=0.5,
-        max_duration_sec=29.5,
-        target_sr=16_000,
-        strict_speaker_id=False,
-        keep_audio_array=True,
-    )
-    print(f"[data] Filter stats: {filter_stats}")
+        if load_test:
+            test_records, test_filter = _load_vaani_partition(
+                dataset_id=dataset_id,
+                subsets=subsets,
+                split_name="test",
+                max_clips_per_lang=val_cap,
+                token=token,
+                strict_speaker_id=strict_speaker_id,
+            )
+            filter_stats["test"] = test_filter
+            test_summary = summarize_split(train_records, test_records, split_policy="official_test")
+            assert test_summary["audio_basename_overlap"] == 0, (
+                f"FATAL: exact audio basename overlap between train and test: "
+                f"{test_summary['audio_basename_overlap']}"
+            )
+            summary["test_partition"] = {
+                "clips": test_summary["val_clips"],
+                "hours": test_summary["val_hours"],
+                "languages": test_summary["val_languages"],
+                "district_counts": test_summary["val_district_counts"],
+                "parsed_speaker_overlap_with_train": test_summary["parsed_speaker_overlap"],
+                "unresolved_speaker_clips": test_summary["val_unresolved_speaker_clips"],
+                "reference_image_overlap_with_train_distinct": test_summary["reference_image_overlap_distinct"],
+                "clips_with_seen_reference_image": test_summary["val_clips_with_seen_reference_image"],
+            }
 
-    train_records, val_records = speaker_disjoint_split(
-        cleaned,
-        val_ratio=val_ratio,
-        seed=seed,
-        speaker_key="speaker_id",
-        stratify_key="language",
-        weight_key="duration",
-    )
-    summary = summarize_split(train_records, val_records)
-    summary["filter_stats"] = filter_stats
-    assert summary["speaker_overlap"] == 0, "FATAL: speaker overlap detected!"
-    print(f"[data] Speaker-disjoint split summary: {json.dumps(summary, ensure_ascii=False)}")
-    return train_records, val_records, summary
+        summary["filter_stats"] = filter_stats
+        if not summary["speaker_disjoint_verified"]:
+            print(
+                f"[data] Note: Official VAANI splits loaded. Speaker separation is UNVERIFIED "
+                f"(unresolved fallback clips: train={summary['train_unresolved_speaker_clips']}, "
+                f"val={summary['val_unresolved_speaker_clips']}; parsed candidate overlap="
+                f"{summary['parsed_speaker_overlap']}; seen val referenceImage clips="
+                f"{summary['val_clips_with_seen_reference_image']})."
+            )
+        print(f"[data] Official split summary: {json.dumps(summary, ensure_ascii=False)}")
+        return train_records, val_records, test_records, summary
+
+    if split_policy == "speaker_disjoint":
+        cleaned, filter_stats = _load_vaani_partition(
+            dataset_id=dataset_id,
+            subsets=subsets,
+            split_name="train",
+            max_clips_per_lang=max_clips_per_lang,
+            token=token,
+            strict_speaker_id=strict_speaker_id,
+        )
+        print(f"[data] Filter stats: {filter_stats}")
+        train_records, val_records = speaker_disjoint_split(
+            cleaned,
+            val_ratio=val_ratio,
+            seed=seed,
+            speaker_key="speaker_id",
+            stratify_key="language",
+            weight_key="duration",
+        )
+        summary = summarize_split(train_records, val_records, split_policy="speaker_disjoint")
+        summary["filter_stats"] = filter_stats
+        assert summary["speaker_overlap"] == 0, "FATAL: speaker overlap detected!"
+        if not summary["speaker_disjoint_verified"]:
+            print(
+                "[data][WARN] speaker_disjoint_split ran with unresolved fallback speaker IDs "
+                f"(train={summary['train_unresolved_speaker_clips']}, "
+                f"val={summary['val_unresolved_speaker_clips']}). "
+                "Do NOT claim unseen-speaker generalization without verified speaker IDs."
+            )
+        print(f"[data] Split summary: {json.dumps(summary, ensure_ascii=False)}")
+        return train_records, val_records, test_records, summary
+
+    raise ValueError(f"Unknown split_policy={split_policy!r}; expected 'official' or 'speaker_disjoint'")
 
 
 def build_synthetic_splits(
@@ -367,6 +490,65 @@ def _autocast_ctx(device: str, autocast_dtype: Optional[torch.dtype]):
     return torch.amp.autocast(device_type="cuda", dtype=autocast_dtype)
 
 
+def _compute_grouped_metrics(error_records: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Compute Layer-1 ASR metrics stratified by language, district, and seen referenceImage."""
+    def _score_groups(buckets: Dict[str, List[Dict[str, Any]]]) -> Dict[str, Any]:
+        out: Dict[str, Any] = {}
+        for key in sorted(buckets.keys()):
+            recs = buckets[key]
+            m = evaluate_asr([r["clean_ref"] for r in recs], [r["whisper_hyp"] for r in recs])
+            m["num_clips"] = len(recs)
+            out[key] = m
+        return out
+
+    by_lang: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    by_dist: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    by_lang_dist: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    by_ref_seen: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+
+    for rec in error_records:
+        lang = str(rec.get("language", "unknown"))
+        dist = str(rec.get("district", "unknown"))
+        by_lang[lang].append(rec)
+        by_dist[dist].append(rec)
+        by_lang_dist[f"{lang}/{dist}"].append(rec)
+        seen = rec.get("seen_in_train_image")
+        if seen is True:
+            by_ref_seen["seen_in_train"].append(rec)
+        elif seen is False:
+            by_ref_seen["unseen_in_train"].append(rec)
+
+    return {
+        "by_language": _score_groups(by_lang),
+        "by_district": _score_groups(by_dist),
+        "by_language_district": _score_groups(by_lang_dist),
+        "by_reference_image_seen": _score_groups(by_ref_seen),
+    }
+
+
+def _select_validation_wer(
+    val_metrics: Dict[str, Any],
+    select_metric_language: Optional[str] = "Marwari",
+) -> Tuple[float, str]:
+    """
+    Pick the checkpoint-selection WER. Prefer target dialect (`Marwari`) when present in
+    validation so auxiliary `Rajasthani` clips cannot mask Marwari regression.
+    """
+    by_lang = val_metrics.get("by_language") or {}
+    if select_metric_language and select_metric_language != "all" and select_metric_language in by_lang:
+        return float(by_lang[select_metric_language]["wer"]), f"val_wer:{select_metric_language}"
+    return float(val_metrics["wer"]), "val_wer:all"
+
+
+def _format_language_summary(metrics: Dict[str, Any]) -> str:
+    by_lang = metrics.get("by_language") or {}
+    parts = [
+        f"{lang}={m['wer']:.4f} ({m['num_clips']})"
+        for lang, m in sorted(by_lang.items())
+    ]
+    return " | ".join(parts)
+
+
 @torch.no_grad()
 def evaluate_whisper(
     model: Any,
@@ -378,10 +560,13 @@ def evaluate_whisper(
     language: str = "hi",
     task: str = "transcribe",
     max_eval_batches: Optional[int] = None,
+    train_reference_images: Optional[Set[str]] = None,
 ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """
-    Evaluate Whisper on validation DataLoader with `max_new_tokens=224`, returning:
-      1. Corpus-level Layer-1 metrics (`wer`, `cer`, `sfr`, `subs`, `dels`, `ins`, `ref_words`, `num_clips`)
+    Evaluate Whisper on an eval DataLoader with `max_new_tokens=224`, returning:
+      1. Corpus-level Layer-1 metrics (`wer`, `cer`, `sfr`, `subs`, `dels`, `ins`, `ref_words`,
+         `num_clips`) plus `by_language`, `by_district`, `by_language_district`, and
+         `by_reference_image_seen` breakdowns.
       2. Per-clip held-out real-ASR error records for Phase P2 noise-distribution distillation.
     """
     was_training = model.training
@@ -413,6 +598,9 @@ def evaluate_whisper(
             pred_ids, skip_special_tokens=True, clean_up_tokenization_spaces=False
         )
 
+        ref_images = batch.get("reference_images") or [None] * len(decoded)
+        spk_statuses = batch.get("speaker_id_statuses") or ["unknown"] * len(decoded)
+
         for i, hyp_raw in enumerate(decoded):
             ref_raw = batch["transcripts"][i]
             hyp_clean = hyp_raw.strip()
@@ -425,9 +613,17 @@ def evaluate_whisper(
             rc, hc = list(r_norm.replace(" ", "")), list(h_norm.replace(" ", ""))
             c_edits, _, _, _ = levenshtein_ops(rc, hc)
 
+            ref_img = ref_images[i]
+            seen_in_train: Optional[bool] = None
+            if train_reference_images is not None and ref_img:
+                seen_in_train = str(ref_img) in train_reference_images
+
             error_records.append(
                 {
                     "speaker_id": batch["speaker_ids"][i],
+                    "speaker_id_status": spk_statuses[i],
+                    "reference_image": ref_img,
+                    "seen_in_train_image": seen_in_train,
                     "language": batch["languages"][i],
                     "district": batch["districts"][i],
                     "duration": round(float(batch["durations"][i]), 3),
@@ -445,12 +641,40 @@ def evaluate_whisper(
 
     metrics = evaluate_asr(refs, hyps)
     metrics["num_clips"] = len(refs)
+    metrics.update(_compute_grouped_metrics(error_records))
 
     model.config.use_cache = prev_use_cache
     if was_training:
         model.train()
 
     return metrics, error_records
+
+
+def _reload_best_model_for_eval(
+    best_dir: Path,
+    model_id: str,
+    mode: str,
+    device: str,
+    autocast_dtype: Optional[torch.dtype],
+) -> Any:
+    """Reload the saved best validation checkpoint for final untouched test evaluation."""
+    from transformers import AutoModelForSpeechSeq2Seq
+
+    use_cuda = device.startswith("cuda")
+    if mode == "dryrun":
+        from peft import PeftModel
+
+        load_dtype = autocast_dtype if (use_cuda and autocast_dtype is not None) else torch.float32
+        base = AutoModelForSpeechSeq2Seq.from_pretrained(model_id, dtype=load_dtype)
+        configure_whisper_generation(base)
+        reloaded = PeftModel.from_pretrained(base, str(best_dir))
+    else:
+        reloaded = AutoModelForSpeechSeq2Seq.from_pretrained(str(best_dir), dtype=torch.float32)
+        configure_whisper_generation(reloaded)
+
+    reloaded.to(device)
+    reloaded.eval()
+    return reloaded
 
 
 def write_jsonl(records: Sequence[Dict[str, Any]], path: Path) -> None:
@@ -509,6 +733,7 @@ def train_whisper(args: argparse.Namespace) -> Dict[str, Any]:
     processor = AutoProcessor.from_pretrained(args.model_id, language="hi", task="transcribe")
     bos_id = processor.tokenizer.convert_tokens_to_ids("<|startoftranscript|>")
 
+    test_recs: List[Dict[str, Any]] = []
     if args.source == "synthetic":
         train_recs, val_recs, split_summary = build_synthetic_splits(
             val_ratio=0.25, seed=args.seed
@@ -517,24 +742,35 @@ def train_whisper(args: argparse.Namespace) -> Dict[str, Any]:
         max_clips = args.max_clips_per_lang
         if args.mode == "dryrun" and max_clips is None:
             max_clips = 40
-        train_recs, val_recs, split_summary = load_vaani_splits(
+        train_recs, val_recs, test_recs, split_summary = load_vaani_splits(
             subsets=tuple(args.subsets),
             val_ratio=args.val_ratio,
             seed=args.seed,
             max_clips_per_lang=max_clips,
+            split_policy=args.split_policy,
+            load_test=args.eval_test and args.split_policy == "official",
+            strict_speaker_id=args.strict_speaker_id,
         )
+
+    train_ref_images: Set[str] = {
+        str(r["reference_image"]) for r in train_recs if r.get("reference_image")
+    }
 
     train_ds = WhisperVAANIDataset(train_recs, processor)
     val_ds = WhisperVAANIDataset(val_recs, processor)
+    test_ds = WhisperVAANIDataset(test_recs, processor) if test_recs else None
     split_summary["dropped_labels_gt_448"] = {
         "train": train_ds.dropped_too_long_labels,
         "val": val_ds.dropped_too_long_labels,
+        "test": test_ds.dropped_too_long_labels if test_ds is not None else 0,
     }
     split_path = out_dir / "split_summary.json"
     split_path.write_text(json.dumps(split_summary, indent=2, ensure_ascii=False), encoding="utf-8")
     print(
-        f"[data] Ready: train={len(train_ds)}, val={len(val_ds)} "
-        f"(dropped >448 label tokens: train={train_ds.dropped_too_long_labels}, val={val_ds.dropped_too_long_labels})"
+        f"[data] Ready: train={len(train_ds)}, val={len(val_ds)}, "
+        f"test={len(test_ds) if test_ds is not None else 0} "
+        f"(dropped >448 label tokens: train={train_ds.dropped_too_long_labels}, "
+        f"val={val_ds.dropped_too_long_labels})"
     )
 
     train_collator = WhisperDataCollator(processor=processor, bos_token_id=bos_id, include_metadata=False)
@@ -580,11 +816,15 @@ def train_whisper(args: argparse.Namespace) -> Dict[str, Any]:
     scaler = torch.amp.GradScaler("cuda", enabled=use_grad_scaler)
 
     history: List[Dict[str, Any]] = []
+    baseline_val_wer: Optional[float] = None
     best_wer = float("inf")
+    best_epoch = 0
+    last_epoch = 0
+    selection_metric_name = "val_wer:all"
     best_errors: List[Dict[str, Any]] = []
     max_eval_batches = args.max_eval_batches
 
-    # Epoch 0: Zero-shot baseline on exact same speaker-disjoint val set
+    # Epoch 0: Zero-shot baseline on exact same validation partition
     if not args.skip_baseline_eval:
         print("\n=== Epoch 0: Zero-Shot Baseline Evaluation ===")
         base_metrics, base_errors = evaluate_whisper(
@@ -595,13 +835,19 @@ def train_whisper(args: argparse.Namespace) -> Dict[str, Any]:
             autocast_dtype=autocast_dtype,
             max_new_tokens=args.max_new_tokens,
             max_eval_batches=max_eval_batches,
+            train_reference_images=train_ref_images or None,
         )
+        base_sel_wer, selection_metric_name = _select_validation_wer(
+            base_metrics, args.select_metric_language
+        )
+        lang_str = _format_language_summary(base_metrics)
         print(
-            f"[eval epoch=0] WER={base_metrics['wer']:.4f} | CER={base_metrics['cer']:.4f} "
-            f"| SFR={base_metrics['sfr']:.4f} | clips={base_metrics['num_clips']}"
+            f"[eval epoch=0] WER={base_metrics['wer']:.4f} ({lang_str}) | "
+            f"CER={base_metrics['cer']:.4f} | SFR={base_metrics['sfr']:.4f} | "
+            f"clips={base_metrics['num_clips']}"
         )
         history.append({"epoch": 0, "train_loss": None, "val": base_metrics})
-        best_wer = base_metrics["wer"]
+        baseline_val_wer = base_sel_wer
         best_errors = base_errors
 
     global_opt_step = 0
@@ -676,10 +922,15 @@ def train_whisper(args: argparse.Namespace) -> Dict[str, Any]:
             autocast_dtype=autocast_dtype,
             max_new_tokens=args.max_new_tokens,
             max_eval_batches=max_eval_batches,
+            train_reference_images=train_ref_images or None,
         )
+        val_sel_wer, selection_metric_name = _select_validation_wer(
+            val_metrics, args.select_metric_language
+        )
+        lang_str = _format_language_summary(val_metrics)
         print(
             f"[eval epoch={epoch}] train_loss={avg_train_loss:.4f} | "
-            f"WER={val_metrics['wer']:.4f} | CER={val_metrics['cer']:.4f} | "
+            f"WER={val_metrics['wer']:.4f} ({lang_str}) | CER={val_metrics['cer']:.4f} | "
             f"SFR={val_metrics['sfr']:.4f} | elapsed={(time.time() - t_start) / 60:.1f}m"
         )
         for sample in val_errors[:3]:
@@ -687,15 +938,20 @@ def train_whisper(args: argparse.Namespace) -> Dict[str, Any]:
             print(f"  HYP: {sample['whisper_hyp']}")
 
         history.append({"epoch": epoch, "train_loss": round(avg_train_loss, 5), "val": val_metrics})
+        last_epoch = epoch
 
-        # Save whenever WER improves OR on first trained epoch (so dryrun always persists a checkpoint)
-        if val_metrics["wer"] <= best_wer or not best_dir.exists():
-            best_wer = min(best_wer, val_metrics["wer"])
+        # Save whenever a trained epoch improves validation selection WER
+        if val_sel_wer <= best_wer or not best_dir.exists():
+            best_wer = val_sel_wer
+            best_epoch = epoch
             best_errors = val_errors
             best_dir.mkdir(parents=True, exist_ok=True)
             model.save_pretrained(best_dir)
             processor.save_pretrained(best_dir)
-            print(f"  ✓ Saved best checkpoint -> {best_dir} (WER={val_metrics['wer']:.4f})")
+            print(
+                f"  ✓ Saved best checkpoint -> {best_dir} "
+                f"({selection_metric_name}={val_sel_wer:.4f}, overall_val_wer={val_metrics['wer']:.4f})"
+            )
 
         if args.max_steps is not None and global_opt_step >= args.max_steps:
             break
@@ -703,26 +959,80 @@ def train_whisper(args: argparse.Namespace) -> Dict[str, Any]:
     errors_path = out_dir / "heldout_val_asr_errors.jsonl"
     write_jsonl(best_errors, errors_path)
 
+    test_metrics: Optional[Dict[str, Any]] = None
+    test_errors_path: Optional[Path] = None
+    if test_ds is not None and len(test_ds) > 0 and best_dir.exists():
+        print("\n=== Final One-Shot Official Test Evaluation (Best Val Checkpoint) ===")
+        eval_model = (
+            model
+            if best_epoch == last_epoch
+            else _reload_best_model_for_eval(
+                best_dir=best_dir,
+                model_id=args.model_id,
+                mode=args.mode,
+                device=device,
+                autocast_dtype=autocast_dtype,
+            )
+        )
+        test_loader = DataLoader(
+            test_ds,
+            batch_size=args.eval_batch_size,
+            shuffle=False,
+            num_workers=args.num_workers,
+            pin_memory=device.startswith("cuda"),
+            collate_fn=eval_collator,
+        )
+        test_metrics, test_errors = evaluate_whisper(
+            model=eval_model,
+            processor=processor,
+            val_loader=test_loader,
+            device=device,
+            autocast_dtype=autocast_dtype,
+            max_new_tokens=args.max_new_tokens,
+            max_eval_batches=max_eval_batches,
+            train_reference_images=train_ref_images or None,
+        )
+        test_errors_path = out_dir / "official_test_asr_errors.jsonl"
+        write_jsonl(test_errors, test_errors_path)
+        t_lang_str = _format_language_summary(test_metrics)
+        print(
+            f"[eval official_test] WER={test_metrics['wer']:.4f} ({t_lang_str}) | "
+            f"CER={test_metrics['cer']:.4f} | SFR={test_metrics['sfr']:.4f} | "
+            f"clips={test_metrics['num_clips']}"
+        )
+        for ld, m in sorted((test_metrics.get("by_language_district") or {}).items()):
+            print(f"  [test {ld}] WER={m['wer']:.4f} | CER={m['cer']:.4f} | clips={m['num_clips']}")
+
     metrics_payload = {
         "model_id": args.model_id,
         "mode": args.mode,
+        "split_policy": args.split_policy if args.source == "vaani" else "synthetic_speaker_disjoint",
+        "selection_metric": selection_metric_name,
+        "best_epoch": best_epoch,
         "lr": lr,
         "epochs_completed": len([h for h in history if h["epoch"] > 0]),
         "global_opt_steps": global_opt_step,
-        "best_val_wer": round(best_wer, 5),
+        "baseline_val_wer": round(baseline_val_wer, 5) if baseline_val_wer is not None else None,
+        "best_val_wer": round(best_wer, 5) if math.isfinite(best_wer) else None,
         "max_new_tokens": args.max_new_tokens,
         "elapsed_minutes": round((time.time() - t_start) / 60.0, 2),
         "history": history,
+        "official_test": test_metrics,
     }
     metrics_path = out_dir / "eval_metrics.json"
     metrics_path.write_text(json.dumps(metrics_payload, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"\n✓ Saved metrics -> {metrics_path}")
-    print(f"✓ Saved {len(best_errors)} held-out real-ASR error pairs -> {errors_path}")
+    print(f"✓ Saved {len(best_errors)} validation real-ASR error pairs -> {errors_path}")
+    if test_errors_path is not None:
+        print(f"✓ Saved official test predictions (eval-only, do NOT train on) -> {test_errors_path}")
 
     if args.push_to_hub:
+        artifact_files = [metrics_path, split_path, errors_path]
+        if test_errors_path is not None:
+            artifact_files.append(test_errors_path)
         push_artifacts_to_hub(
             best_checkpoint_dir=best_dir,
-            artifact_files=[metrics_path, split_path, errors_path],
+            artifact_files=artifact_files,
             hub_repo=args.hub_repo,
             private=not args.public_hub,
         )
@@ -732,10 +1042,14 @@ def train_whisper(args: argparse.Namespace) -> Dict[str, Any]:
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Fine-tune Whisper-large-v3-turbo on speaker-disjoint VAANI Marwari+Rajasthani."
+        description="Fine-tune Whisper-large-v3-turbo on VAANI Marwari+Rajasthani."
     )
     parser.add_argument("--mode", choices=["dryrun", "full_bf16"], default="dryrun")
     parser.add_argument("--source", choices=["vaani", "synthetic"], default="vaani")
+    parser.add_argument("--split-policy", choices=["official", "speaker_disjoint"], default="official")
+    parser.add_argument("--eval-test", action="store_true")
+    parser.add_argument("--strict-speaker-id", action="store_true")
+    parser.add_argument("--select-metric-language", default="Marwari")
     parser.add_argument("--model-id", default=DEFAULT_MODEL_ID)
     parser.add_argument("--subsets", nargs="+", default=list(DEFAULT_SUBSETS))
     parser.add_argument("--val-ratio", type=float, default=0.10)

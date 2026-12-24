@@ -181,3 +181,54 @@ def test_tiny_whisper_forward_backward_and_error_jsonl_export(tmp_path):
     out_jsonl = tmp_path / "heldout_val_asr_errors.jsonl"
     write_jsonl(errors, out_jsonl)
     assert len(out_jsonl.read_text(encoding="utf-8").splitlines()) == len(val_ds)
+    assert "Marwari" in metrics["by_language"]
+    assert "Nagaur" in metrics["by_district"]
+    assert "Marwari/Nagaur" in metrics["by_language_district"]
+
+
+def test_select_validation_wer_prefers_marwari_and_falls_back_to_all():
+    from src.asr.train_whisper import _compute_grouped_metrics, _select_validation_wer
+
+    records = [
+        {
+            "language": "Marwari",
+            "district": "Nagaur",
+            "seen_in_train_image": True,
+            "clean_ref": "आज नागौर मंडी भाव",
+            "whisper_hyp": "आज नागौर मंडी भाव",
+        },
+        {
+            "language": "Marwari",
+            "district": "Churu",
+            "seen_in_train_image": False,
+            "clean_ref": "चूरू मंडी चणा भाव",
+            "whisper_hyp": "चूरू मंडी गेहूं भाव",
+        },
+        {
+            "language": "Rajasthani",
+            "district": "Churu",
+            "seen_in_train_image": False,
+            "clean_ref": "आज मौसम साफ है",
+            "whisper_hyp": "आज मौसम खराब है",
+        },
+    ]
+    grouped = _compute_grouped_metrics(records)
+    assert set(grouped["by_language"].keys()) == {"Marwari", "Rajasthani"}
+    assert set(grouped["by_district"].keys()) == {"Churu", "Nagaur"}
+    assert set(grouped["by_language_district"].keys()) == {
+        "Marwari/Churu",
+        "Marwari/Nagaur",
+        "Rajasthani/Churu",
+    }
+    assert set(grouped["by_reference_image_seen"].keys()) == {"seen_in_train", "unseen_in_train"}
+    assert grouped["by_language_district"]["Marwari/Nagaur"]["wer"] == 0.0
+    assert grouped["by_language_district"]["Marwari/Churu"]["wer"] == 0.25
+
+    val_metrics = {"wer": 0.2, **grouped}
+    sel_wer, sel_name = _select_validation_wer(val_metrics, "Marwari")
+    assert sel_name == "val_wer:Marwari"
+    assert sel_wer == grouped["by_language"]["Marwari"]["wer"]
+
+    fallback_wer, fallback_name = _select_validation_wer(val_metrics, "Gujarati")
+    assert fallback_name == "val_wer:all"
+    assert fallback_wer == 0.2

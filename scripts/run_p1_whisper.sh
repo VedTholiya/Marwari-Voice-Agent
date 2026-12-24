@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Phase P1 — Full BF16 Whisper-large-v3-turbo Training on 21.1h Speaker-Disjoint VAANI (MI300X)
+# Phase P1: Full BF16 Whisper-large-v3-turbo Training on Official VAANI Splits (MI300X)
 #
-# Automatically evaluates Epoch-0 baseline + every epoch (WER/CER/SFR, max_new_tokens=224),
-# exports held-out unseen-speaker real-ASR error pairs JSONL (feeding Phase P2),
-# and pushes best checkpoint + metrics + split summary + error pairs + train.log to HF Hub.
+# Uses official HF `train` / `validation` / `test` splits (`--split-policy official --eval-test`),
+# selects checkpoints on Marwari validation WER while logging Marwari vs Rajasthani, district,
+# and seen-vs-unseen referenceImage breakdowns, exports validation real-ASR error pairs for P2,
+# evaluates official test once on the best checkpoint, and pushes all artifacts to HF Hub.
 #
 # Usage:
 #   export HF_TOKEN="hf_..."
@@ -44,8 +45,10 @@ echo "[P1] Launching full BF16 Whisper training -> $OUTPUT_DIR (HF repo: $HUB_RE
 python3 -u -m src.asr.train_whisper \
     --mode full_bf16 \
     --source vaani \
+    --split-policy official \
+    --eval-test \
+    --select-metric-language Marwari \
     --subsets Marwari Rajasthani \
-    --val-ratio 0.10 \
     --epochs "$EPOCHS" \
     --batch-size "$BATCH_SIZE" \
     --eval-batch-size "$EVAL_BATCH_SIZE" \
@@ -78,7 +81,7 @@ echo ""
 echo "========================================================================"
 echo "  ✓ PHASE P1 COMPLETE & PUSHED OFF-INSTANCE!"
 echo "  Verify in browser: https://huggingface.co/$HUB_REPO"
-echo "  Check files: config/weights + artifacts/{eval_metrics.json, split_summary.json, heldout_val_asr_errors.jsonl, train.log}"
+echo "  Check files: config/weights + artifacts/{eval_metrics.json, split_summary.json, heldout_val_asr_errors.jsonl, official_test_asr_errors.jsonl, train.log}"
 echo ""
 echo "  >>> DESTROY YOUR MI300X DROPLET NOW TO STOP \$1.99/HR BILLING! <<<"
 echo "========================================================================"

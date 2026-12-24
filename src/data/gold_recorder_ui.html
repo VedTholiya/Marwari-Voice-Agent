@@ -1,0 +1,1259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Marwari Gold Eval Studio</title>
+  <style>
+    :root {
+      --bg: #0f1217;
+      --surface: #171c24;
+      --surface-2: #1f2632;
+      --border: #2c3545;
+      --text: #eef2f7;
+      --muted: #98a4b7;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --record: #ef4444;
+      --record-glow: rgba(239, 68, 68, 0.35);
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #f87171;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Devanagari", sans-serif;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .shell {
+      max-width: 780px;
+      margin: 0 auto;
+      padding: 14px 14px 48px;
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      font-weight: 700;
+      font-size: 16px;
+      letter-spacing: 0.2px;
+    }
+    .brand span {
+      color: var(--muted);
+      font-weight: 500;
+      font-size: 13px;
+      margin-left: 6px;
+    }
+    .top-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    select, input[type="text"], input[type="password"] {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 13px;
+    }
+
+    button {
+      font: inherit;
+      cursor: pointer;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      padding: 9px 13px;
+      font-size: 14px;
+      font-weight: 600;
+      transition: background 0.15s, border-color 0.15s, transform 0.08s;
+    }
+    button:active { transform: scale(0.98); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
+    .btn-subtle { background: transparent; color: var(--muted); }
+    .btn-subtle:hover:not(:disabled) { color: var(--text); background: var(--surface-2); }
+    .btn-danger { border-color: rgba(248, 113, 113, 0.45); color: var(--err); }
+
+    .progress-wrap {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+    }
+    .progress-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13px;
+      color: var(--muted);
+      margin-bottom: 6px;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .progress-meta strong { color: var(--text); }
+    .progress-bar {
+      width: 100%;
+      height: 8px;
+      background: var(--surface-2);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #3b82f6, #22c55e);
+      width: 0%;
+      transition: width 0.25s ease;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 18px 16px;
+      margin-bottom: 12px;
+    }
+
+    .clip-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+    .badges { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .badge {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .badge-id { color: var(--text); font-family: ui-monospace, SFMono-Regular, monospace; }
+    .badge-ok { color: #86efac; border-color: rgba(34, 197, 94, 0.45); background: rgba(34, 197, 94, 0.12); }
+    .badge-warn { color: #fcd34d; border-color: rgba(245, 158, 11, 0.5); background: rgba(245, 158, 11, 0.14); }
+    .badge-todo { color: #93c5fd; border-color: rgba(59, 130, 246, 0.45); background: rgba(59, 130, 246, 0.12); }
+
+    .prompt-marwari {
+      font-size: clamp(24px, 5.5vw, 33px);
+      line-height: 1.48;
+      font-weight: 700;
+      color: #ffffff;
+      margin: 8px 0 12px;
+      word-break: break-word;
+    }
+    .prompt-gloss {
+      font-size: 14px;
+      color: var(--muted);
+      line-height: 1.45;
+      margin: 0 0 14px;
+    }
+    .tip-line {
+      font-size: 12px;
+      color: var(--muted);
+      background: var(--surface-2);
+      border-radius: 8px;
+      padding: 7px 10px;
+      margin-bottom: 16px;
+    }
+
+    .recorder-zone {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 0 4px;
+    }
+
+    .record-btn {
+      width: 100%;
+      max-width: 340px;
+      min-height: 68px;
+      border-radius: 999px;
+      border: 2px solid var(--record);
+      background: rgba(239, 68, 68, 0.16);
+      color: #fff;
+      font-size: 18px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      touch-action: manipulation;
+    }
+    .record-btn .dot {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: var(--record);
+      transition: border-radius 0.15s;
+    }
+    .record-btn.recording {
+      background: var(--record);
+      box-shadow: 0 0 0 8px var(--record-glow);
+      animation: pulse 1.2s infinite;
+    }
+    .record-btn.recording .dot {
+      background: #fff;
+      border-radius: 3px;
+    }
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 var(--record-glow); }
+      70% { box-shadow: 0 0 0 14px rgba(239, 68, 68, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+    }
+
+    .meter-row {
+      width: 100%;
+      max-width: 340px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 13px;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, monospace;
+    }
+    .meter-track {
+      flex: 1;
+      height: 10px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .meter-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--ok);
+      transition: width 0.06s linear;
+    }
+    .meter-fill.hot { background: var(--warn); }
+    .meter-fill.clip { background: var(--record); }
+
+    .status-banner {
+      width: 100%;
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 13px;
+      line-height: 1.4;
+      display: none;
+    }
+    .status-banner.show { display: block; }
+    .status-banner.ok { background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.45); color: #bbf7d0; }
+    .status-banner.warn { background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.5); color: #fde68a; }
+    .status-banner.err { background: rgba(239, 68, 68, 0.16); border: 1px solid rgba(239, 68, 68, 0.5); color: #fecaca; }
+
+    .playback-row {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: 4px;
+      flex-wrap: wrap;
+    }
+    .playback-row audio {
+      flex: 1;
+      min-width: 210px;
+      height: 38px;
+    }
+
+    .nav-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .nav-group { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+    .toggle-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
+      color: var(--muted);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px 14px;
+      margin-bottom: 12px;
+    }
+    .panel summary {
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 14px;
+      color: var(--text);
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .panel summary::-webkit-details-marker { display: none; }
+    .panel-body { margin-top: 12px; }
+
+    .clip-list {
+      max-height: 290px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .clip-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      text-align: left;
+      width: 100%;
+      font-weight: 400;
+    }
+    .clip-item.active { border-color: var(--accent); background: rgba(59, 130, 246, 0.16); }
+    .clip-item-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+      font-size: 13px;
+    }
+    .clip-item-id {
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size: 12px;
+      color: var(--muted);
+      margin-right: 6px;
+    }
+
+    .admin-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .stat-box {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 11px;
+    }
+    .stat-box .k { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+    .stat-box .v { font-size: 16px; font-weight: 700; margin-top: 3px; }
+
+    .share-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+    }
+    .share-row input { flex: 1; min-width: 200px; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; }
+    .share-label { font-size: 12px; color: var(--muted); min-width: 130px; }
+
+    .mono-out {
+      background: #0a0d12;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size: 12px;
+      white-space: pre-wrap;
+      color: #cbd5e1;
+      margin-top: 10px;
+      display: none;
+    }
+    .mono-out.show { display: block; }
+
+    .kbd-hint {
+      font-size: 12px;
+      color: var(--muted);
+      text-align: center;
+      margin-top: 6px;
+    }
+    .kbd-hint kbd {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 1px 5px;
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size: 11px;
+      color: var(--text);
+    }
+
+    .lock-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(10, 13, 18, 0.96);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 999;
+    }
+    .lock-overlay.show { display: flex; }
+    .lock-box {
+      max-width: 380px;
+      width: 100%;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 22px;
+    }
+    .lock-box h2 { margin: 0 0 8px; font-size: 18px; }
+    .lock-box p { margin: 0 0 14px; font-size: 13px; color: var(--muted); }
+    .lock-box form { display: flex; gap: 8px; }
+    .lock-box input { flex: 1; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div id="lockOverlay" class="lock-overlay">
+    <div class="lock-box">
+      <h2>Recorder Access Key Required</h2>
+      <p>Open the full share link sent to you, or enter the access key below.</p>
+      <form id="unlockForm">
+        <input id="unlockInput" type="password" placeholder="Access key" autocomplete="off" required />
+        <button type="submit" class="btn-primary">Unlock</button>
+      </form>
+      <div id="unlockErr" class="status-banner err" style="margin-top:10px;"></div>
+    </div>
+  </div>
+
+  <div class="shell" id="appRoot">
+    <div class="topbar">
+      <div class="brand">Marwari Gold Eval Studio <span id="roleTag"></span></div>
+      <div class="top-controls">
+        <select id="sliceSelect" title="Prompt slice">
+          <option value="batch1">Batch #1 (30)</option>
+          <option value="batch2_a">Batch #2A (35)</option>
+          <option value="batch2_b">Batch #2B (35)</option>
+          <option value="batch2">All Batch #2 (70)</option>
+          <option value="all">All 100 Clips</option>
+        </select>
+        <input id="speakerInput" type="text" value="spk_01" style="width:92px;" title="Speaker ID (e.g., spk_01)" />
+      </div>
+    </div>
+
+    <div class="progress-wrap">
+      <div class="progress-meta">
+        <span><strong id="progressText">0 / 0</strong> recorded in slice (<span id="sliceDurationText">0.0s</span>)</span>
+        <span id="overallText"></span>
+      </div>
+      <div class="progress-bar"><div id="progressFill" class="progress-fill"></div></div>
+    </div>
+
+    <div class="card">
+      <div class="clip-header">
+        <div class="badges">
+          <span id="clipIdBadge" class="badge badge-id">gold_001</span>
+          <span id="clipIntentBadge" class="badge">mandi_price</span>
+          <span id="clipDiffBadge" class="badge">clean_core</span>
+          <span id="clipStateBadge" class="badge badge-todo">Unrecorded</span>
+        </div>
+        <span id="clipPosition" style="font-size:12px;color:var(--muted);">1 / 30</span>
+      </div>
+
+      <div id="promptMarwari" class="prompt-marwari">Loading prompts...</div>
+      <div id="promptGloss" class="prompt-gloss"></div>
+      <div class="tip-line">Speak naturally in Marwari (~15-20 cm from mic). Pause ~0.3s before and after speaking.</div>
+
+      <div class="recorder-zone">
+        <button id="recordBtn" class="record-btn" type="button">
+          <span class="dot"></span>
+          <span id="recordBtnLabel">Tap to Record</span>
+        </button>
+
+        <div class="meter-row">
+          <span id="timerText">00:00.0</span>
+          <div class="meter-track"><div id="meterFill" class="meter-fill"></div></div>
+          <span id="dbText">-∞ dB</span>
+        </div>
+
+        <div id="statusBanner" class="status-banner"></div>
+
+        <div id="playbackRow" class="playback-row hidden">
+          <audio id="audioPlayer" controls preload="none"></audio>
+          <button id="deleteClipBtn" type="button" class="btn-danger" title="Clear this clip">Clear</button>
+        </div>
+      </div>
+
+      <div class="nav-row">
+        <div class="nav-group">
+          <button id="prevBtn" type="button">← Prev</button>
+          <button id="nextBtn" type="button">Next →</button>
+          <button id="nextUnrecBtn" type="button" class="btn-primary">Next Unrecorded</button>
+        </div>
+        <div class="nav-group">
+          <label class="toggle-label">
+            <input id="autoAdvanceToggle" type="checkbox" checked />
+            Auto-advance on pass
+          </label>
+          <label class="btn-subtle" style="padding:6px 10px;border-radius:8px;cursor:pointer;font-size:12px;border:1px solid var(--border);">
+            Upload file
+            <input id="fileUploadInput" type="file" accept="audio/*" style="display:none;" />
+          </label>
+        </div>
+      </div>
+      <div class="kbd-hint">
+        Shortcuts: <kbd>Space</kbd> Record/Stop · <kbd>P</kbd> Play · <kbd>←</kbd>/<kbd>→</kbd> Browse · <kbd>N</kbd> Next Unrecorded
+      </div>
+    </div>
+
+    <details class="panel" id="clipListPanel">
+      <summary>
+        <span>Browse Clips in Slice</span>
+        <span id="listFilterCount" style="font-size:12px;color:var(--muted);"></span>
+      </summary>
+      <div class="panel-body">
+        <div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
+          <button type="button" class="btn-subtle filter-btn" data-filter="all">All</button>
+          <button type="button" class="btn-subtle filter-btn" data-filter="unrecorded">Unrecorded</button>
+          <button type="button" class="btn-subtle filter-btn" data-filter="warnings">Warnings</button>
+          <button type="button" class="btn-subtle filter-btn" data-filter="recorded">Recorded</button>
+        </div>
+        <div id="clipList" class="clip-list"></div>
+      </div>
+    </details>
+
+    <details class="panel hidden" id="adminPanel">
+      <summary>
+        <span>Dataset Status, Guest Links &amp; Hugging Face Sync</span>
+        <span id="adminSummaryBadge" style="font-size:12px;color:var(--muted);">Admin</span>
+      </summary>
+      <div class="panel-body">
+        <div class="admin-grid" id="adminStatsGrid"></div>
+
+        <div id="shareLinksSection" class="hidden" style="margin-bottom:14px;">
+          <div style="font-size:13px;font-weight:600;margin-bottom:8px;">Shareable HTTPS Links (Send to Phone / Family)</div>
+          <div id="shareLinksContainer"></div>
+        </div>
+
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <button id="dryRunBtn" type="button">Verify Coverage (Dry Run)</button>
+          <button id="hfPushBtn" type="button" class="btn-primary">Push to Hugging Face (Private)</button>
+          <span id="repoHint" style="font-size:12px;color:var(--muted);"></span>
+        </div>
+        <pre id="hfOutput" class="mono-out"></pre>
+      </div>
+    </details>
+  </div>
+
+  <script>
+    const state = {
+      key: new URLSearchParams(window.location.search).get("key") || sessionStorage.getItem("recorder_key") || "",
+      session: null,
+      slice: new URLSearchParams(window.location.search).get("slice") || "",
+      clips: [],
+      summary: null,
+      currentIndex: 0,
+      listFilter: "all",
+      // Audio capture state
+      stream: null,
+      audioCtx: null,
+      sourceNode: null,
+      captureNode: null,
+      workletLoaded: false,
+      pcmChunks: [],
+      isRecording: false,
+      isUploading: false,
+      recStartMs: 0,
+      timerHandle: null,
+      autoAdvanceHandle: null,
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function authHeaders(extra = {}) {
+      const headers = { ...extra };
+      if (state.key) headers["X-Recorder-Key"] = state.key;
+      return headers;
+    }
+
+    async function apiFetch(url, options = {}) {
+      const opts = { ...options, headers: authHeaders(options.headers || {}) };
+      const resp = await fetch(url, opts);
+      if (resp.status === 401) {
+        $("lockOverlay").classList.add("show");
+        throw new Error("Authentication required");
+      }
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        const msg = data.detail || `Request failed (${resp.status})`;
+        const err = new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+        err.status = resp.status;
+        err.payload = data;
+        throw err;
+      }
+      return data;
+    }
+
+    function setBanner(kind, message) {
+      const el = $("statusBanner");
+      if (!message) {
+        el.className = "status-banner";
+        el.textContent = "";
+        return;
+      }
+      el.className = `status-banner show ${kind}`;
+      el.textContent = message;
+    }
+
+    function formatTimer(ms) {
+      const totalSec = ms / 1000;
+      const m = Math.floor(totalSec / 60);
+      const s = (totalSec % 60).toFixed(1).padStart(4, "0");
+      return `${String(m).padStart(2, "0")}:${s}`;
+    }
+
+    async function initSession() {
+      if (state.key) {
+        sessionStorage.setItem("recorder_key", state.key);
+      }
+      try {
+        const sess = await apiFetch("/api/session");
+        state.session = sess;
+        $("lockOverlay").classList.remove("show");
+
+        // Remove raw ?key= from visible address bar after session cookie/sessionStorage is established
+        const url = new URL(window.location.href);
+        if (url.searchParams.has("key")) {
+          url.searchParams.delete("key");
+          window.history.replaceState({}, "", url.toString());
+        }
+
+        const urlSpeaker = url.searchParams.get("speaker");
+        const speakerVal = sess.locked_speaker || urlSpeaker || sess.default_speaker || "spk_01";
+        $("speakerInput").value = speakerVal;
+        if (sess.locked_speaker) {
+          $("speakerInput").disabled = true;
+        }
+
+        if (sess.role === "guest") {
+          $("roleTag").textContent = `(${sess.locked_speaker} · ${sess.allowed_slice})`;
+          $("sliceSelect").value = sess.allowed_slice;
+          $("sliceSelect").disabled = true;
+          state.slice = sess.allowed_slice;
+          $("adminPanel").classList.add("hidden");
+        } else {
+          $("roleTag").textContent = "(Admin)";
+          const initialSlice = state.slice || sess.default_slice || "batch1";
+          state.slice = initialSlice;
+          $("sliceSelect").value = initialSlice;
+          $("adminPanel").classList.remove("hidden");
+          $("repoHint").textContent = sess.repo;
+          renderShareLinks(sess.share_links || {});
+        }
+
+        await loadSlice(state.slice, true);
+      } catch (err) {
+        if (err.message !== "Authentication required") {
+          setBanner("err", err.message);
+        }
+      }
+    }
+
+    async function loadSlice(sliceName, jumpToFirstUnrecorded = false) {
+      const data = await apiFetch(`/api/clips?slice=${encodeURIComponent(sliceName)}`);
+      state.slice = sliceName;
+      state.clips = data.clips || [];
+      state.summary = data.summary || null;
+
+      if (jumpToFirstUnrecorded) {
+        const idx = state.clips.findIndex((c) => !c.recorded);
+        state.currentIndex = idx >= 0 ? idx : 0;
+      } else if (state.currentIndex >= state.clips.length) {
+        state.currentIndex = Math.max(0, state.clips.length - 1);
+      }
+      renderAll();
+    }
+
+    function renderAll() {
+      renderProgress();
+      renderCurrentClip();
+      renderClipList();
+      if (state.session && state.session.role === "admin") {
+        renderAdminStats();
+      }
+    }
+
+    function renderProgress() {
+      const total = state.clips.length;
+      const done = state.clips.filter((c) => c.recorded).length;
+      const sliceDur = state.clips.reduce((acc, c) => acc + (c.duration_sec || 0), 0);
+      const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+      $("progressText").textContent = `${done} / ${total}`;
+      $("sliceDurationText").textContent = `${sliceDur.toFixed(1)}s`;
+      $("progressFill").style.width = `${pct}%`;
+
+      if (state.summary && state.session && state.session.role === "admin") {
+        $("overallText").textContent = `Overall: ${state.summary.recorded}/${state.summary.total} (${state.summary.total_duration_sec.toFixed(1)}s)`;
+      } else {
+        $("overallText").textContent = `${total - done} remaining`;
+      }
+    }
+
+    function renderCurrentClip() {
+      if (!state.clips.length) {
+        $("promptMarwari").textContent = "No clips in this slice.";
+        $("promptGloss").textContent = "";
+        return;
+      }
+      const clip = state.clips[state.currentIndex];
+      $("clipIdBadge").textContent = clip.id;
+      $("clipIntentBadge").textContent = clip.intent;
+      $("clipDiffBadge").textContent = clip.difficulty;
+      $("clipPosition").textContent = `${state.currentIndex + 1} / ${state.clips.length}`;
+
+      const stateBadge = $("clipStateBadge");
+      if (!clip.recorded) {
+        stateBadge.className = "badge badge-todo";
+        stateBadge.textContent = "Unrecorded";
+      } else if (clip.qc_status === "warn") {
+        stateBadge.className = "badge badge-warn";
+        stateBadge.textContent = `Warning · ${clip.duration_sec}s · ${clip.speaker_id}`;
+      } else {
+        stateBadge.className = "badge badge-ok";
+        stateBadge.textContent = `Saved · ${clip.duration_sec ?? "?"}s · ${clip.speaker_id}`;
+      }
+
+      $("promptMarwari").textContent = clip.transcript_marwari;
+      $("promptGloss").textContent = clip.english_gloss;
+
+      if (clip.recorded) {
+        $("playbackRow").classList.remove("hidden");
+        const keyParam = state.key ? `&key=${encodeURIComponent(state.key)}` : "";
+        $("audioPlayer").src = `/api/clips/${encodeURIComponent(clip.id)}/audio?t=${Date.now()}${keyParam}`;
+      } else {
+        $("playbackRow").classList.add("hidden");
+        $("audioPlayer").removeAttribute("src");
+        $("audioPlayer").load();
+      }
+
+      $("prevBtn").disabled = state.currentIndex <= 0;
+      $("nextBtn").disabled = state.currentIndex >= state.clips.length - 1;
+
+      if (clip.recorded && clip.qc_warnings && clip.qc_warnings.length) {
+        setBanner("warn", `QC warning: ${clip.qc_warnings.join(" ")}`);
+      }
+    }
+
+    function renderClipList() {
+      const listEl = $("clipList");
+      listEl.innerHTML = "";
+      const filtered = state.clips
+        .map((clip, idx) => ({ clip, idx }))
+        .filter(({ clip }) => {
+          if (state.listFilter === "unrecorded") return !clip.recorded;
+          if (state.listFilter === "recorded") return clip.recorded;
+          if (state.listFilter === "warnings") return clip.recorded && clip.qc_status === "warn";
+          return true;
+        });
+      $("listFilterCount").textContent = `${filtered.length} shown`;
+
+      for (const { clip, idx } of filtered) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "clip-item" + (idx === state.currentIndex ? " active" : "");
+        const tag = !clip.recorded ? "TODO" : clip.qc_status === "warn" ? "WARN" : `${clip.duration_sec ?? ""}s`;
+        const tagClass = !clip.recorded ? "badge-todo" : clip.qc_status === "warn" ? "badge-warn" : "badge-ok";
+        btn.innerHTML = `
+          <span class="clip-item-text"><span class="clip-item-id">${clip.id}</span>${escapeHtml(clip.transcript_marwari)}</span>
+          <span class="badge ${tagClass}">${tag}</span>
+        `;
+        btn.addEventListener("click", () => {
+          cancelAutoAdvance();
+          setBanner("", "");
+          state.currentIndex = idx;
+          renderCurrentClip();
+          renderClipList();
+        });
+        listEl.appendChild(btn);
+      }
+    }
+
+    function renderAdminStats() {
+      const s = state.summary;
+      if (!s) return;
+      const speakers = Object.entries(s.by_speaker || {}).map(([k, v]) => `${k}: ${v}`).join(", ") || "None yet";
+      $("adminStatsGrid").innerHTML = `
+        <div class="stat-box"><div class="k">Total Recorded</div><div class="v">${s.recorded} / ${s.total}</div></div>
+        <div class="stat-box"><div class="k">Total Duration</div><div class="v">${(s.total_duration_sec / 60).toFixed(1)} min</div></div>
+        <div class="stat-box"><div class="k">QC Warnings</div><div class="v">${s.warnings}</div></div>
+        <div class="stat-box"><div class="k">Speakers</div><div class="v" style="font-size:13px;">${escapeHtml(speakers)}</div></div>
+      `;
+    }
+
+    function renderShareLinks(links) {
+      const entries = Object.entries(links || {});
+      const sec = $("shareLinksSection");
+      const container = $("shareLinksContainer");
+      if (!entries.length) {
+        sec.classList.add("hidden");
+        return;
+      }
+      sec.classList.remove("hidden");
+      container.innerHTML = "";
+      for (const [label, url] of entries) {
+        const row = document.createElement("div");
+        row.className = "share-row";
+        row.innerHTML = `
+          <span class="share-label">${escapeHtml(label)}</span>
+          <input type="text" readonly value="${escapeHtml(url)}" />
+          <button type="button" class="copy-btn">Copy</button>
+        `;
+        row.querySelector(".copy-btn").addEventListener("click", async (e) => {
+          try {
+            await navigator.clipboard.writeText(url);
+            e.target.textContent = "Copied";
+            setTimeout(() => (e.target.textContent = "Copy"), 1500);
+          } catch {
+            row.querySelector("input").select();
+          }
+        });
+        container.appendChild(row);
+      }
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function cancelAutoAdvance() {
+      if (state.autoAdvanceHandle) {
+        clearTimeout(state.autoAdvanceHandle);
+        state.autoAdvanceHandle = null;
+      }
+    }
+
+    // ---- Browser PCM WAV Recording (Zero ffmpeg needed on server) ----
+    async function ensureAudioGraph() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error(
+          "Browser blocked microphone access. On phones, you must open the HTTPS share link (not a plain http:// LAN IP)."
+        );
+      }
+      if (!state.stream) {
+        state.stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            channelCount: 1,
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: true,
+          },
+        });
+      }
+      if (!state.audioCtx) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        state.audioCtx = new AudioCtx();
+      }
+      if (state.audioCtx.state === "suspended") {
+        await state.audioCtx.resume();
+      }
+      if (!state.sourceNode) {
+        state.sourceNode = state.audioCtx.createMediaStreamSource(state.stream);
+      }
+      if (!state.captureNode) {
+        // Prefer AudioWorklet (modern, off-main-thread); fallback cleanly to ScriptProcessorNode
+        let attached = false;
+        if (state.audioCtx.audioWorklet && typeof AudioWorkletNode !== "undefined") {
+          try {
+            if (!state.workletLoaded) {
+              const workletCode = `
+                class PcmCaptureProcessor extends AudioWorkletProcessor {
+                  process(inputs) {
+                    const input = inputs[0];
+                    if (input && input[0] && input[0].length) {
+                      this.port.postMessage(new Float32Array(input[0]));
+                    }
+                    return true;
+                  }
+                }
+                registerProcessor("pcm-capture-processor", PcmCaptureProcessor);
+              `;
+              const blob = new Blob([workletCode], { type: "application/javascript" });
+              const blobUrl = URL.createObjectURL(blob);
+              await state.audioCtx.audioWorklet.addModule(blobUrl);
+              URL.revokeObjectURL(blobUrl);
+              state.workletLoaded = true;
+            }
+            const node = new AudioWorkletNode(state.audioCtx, "pcm-capture-processor");
+            node.port.onmessage = (ev) => onAudioFrame(ev.data);
+            state.sourceNode.connect(node);
+            // Connect through zero-gain node to destination so Chrome/Safari keep processing
+            const silent = state.audioCtx.createGain();
+            silent.gain.value = 0;
+            node.connect(silent);
+            silent.connect(state.audioCtx.destination);
+            state.captureNode = node;
+            attached = true;
+          } catch (_) {
+            attached = false;
+          }
+        }
+        if (!attached) {
+          const proc = state.audioCtx.createScriptProcessor(4096, 1, 1);
+          proc.onaudioprocess = (ev) => {
+            const chan = ev.inputBuffer.getChannelData(0);
+            onAudioFrame(new Float32Array(chan));
+          };
+          const silent = state.audioCtx.createGain();
+          silent.gain.value = 0;
+          state.sourceNode.connect(proc);
+          proc.connect(silent);
+          silent.connect(state.audioCtx.destination);
+          state.captureNode = proc;
+        }
+      }
+    }
+
+    function onAudioFrame(samples) {
+      if (!state.isRecording) return;
+      state.pcmChunks.push(samples);
+
+      // Update live VU meter
+      let sumSq = 0;
+      let peak = 0;
+      for (let i = 0; i < samples.length; i++) {
+        const v = Math.abs(samples[i]);
+        if (v > peak) peak = v;
+        sumSq += samples[i] * samples[i];
+      }
+      const rms = Math.sqrt(sumSq / samples.length);
+      const db = 20 * Math.log10(rms + 1e-9);
+      const pct = Math.max(0, Math.min(100, ((db + 55) / 55) * 100));
+      const fill = $("meterFill");
+      fill.style.width = `${pct.toFixed(0)}%`;
+      fill.className = "meter-fill" + (peak >= 0.98 ? " clip" : pct > 78 ? " hot" : "");
+      $("dbText").textContent = `${db.toFixed(0)} dB`;
+    }
+
+    function encodeWavPcm16(chunks, sampleRate) {
+      let totalLen = 0;
+      for (const c of chunks) totalLen += c.length;
+      const merged = new Float32Array(totalLen);
+      let offset = 0;
+      for (const c of chunks) {
+        merged.set(c, offset);
+        offset += c.length;
+      }
+
+      const buffer = new ArrayBuffer(44 + merged.length * 2);
+      const view = new DataView(buffer);
+      const writeStr = (pos, s) => {
+        for (let i = 0; i < s.length; i++) view.setUint8(pos + i, s.charCodeAt(i));
+      };
+      writeStr(0, "RIFF");
+      view.setUint32(4, 36 + merged.length * 2, true);
+      writeStr(8, "WAVE");
+      writeStr(12, "fmt ");
+      view.setUint32(16, 16, true); // PCM chunk size
+      view.setUint16(20, 1, true);  // PCM format
+      view.setUint16(22, 1, true);  // mono
+      view.setUint32(24, sampleRate, true);
+      view.setUint32(28, sampleRate * 2, true); // byte rate
+      view.setUint16(32, 2, true);  // block align
+      view.setUint16(34, 16, true); // bits per sample
+      writeStr(36, "data");
+      view.setUint32(40, merged.length * 2, true);
+
+      let outPos = 44;
+      for (let i = 0; i < merged.length; i++) {
+        const s = Math.max(-1, Math.min(1, merged[i]));
+        view.setInt16(outPos, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+        outPos += 2;
+      }
+      return new Blob([buffer], { type: "audio/wav" });
+    }
+
+    async function startRecording() {
+      if (state.isRecording || state.isUploading || !state.clips.length) return;
+      cancelAutoAdvance();
+      setBanner("", "");
+
+      // Stop playback before recording so speaker output never leaks into mic
+      const player = $("audioPlayer");
+      if (!player.paused) player.pause();
+
+      try {
+        await ensureAudioGraph();
+      } catch (err) {
+        setBanner("err", err.message);
+        return;
+      }
+
+      state.pcmChunks = [];
+      state.isRecording = true;
+      state.recStartMs = performance.now();
+      $("recordBtn").classList.add("recording");
+      $("recordBtnLabel").textContent = "Recording... Tap to Stop";
+
+      state.timerHandle = setInterval(() => {
+        $("timerText").textContent = formatTimer(performance.now() - state.recStartMs);
+      }, 60);
+    }
+
+    async function stopRecording() {
+      if (!state.isRecording) return;
+      clearInterval(state.timerHandle);
+      state.timerHandle = null;
+      $("recordBtn").classList.remove("recording");
+      $("recordBtnLabel").textContent = "Saving 16 kHz WAV...";
+
+      // Keep capturing for 150ms after Stop click so the final syllable is never clipped
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      state.isRecording = false;
+      $("meterFill").style.width = "0%";
+      $("dbText").textContent = "-∞ dB";
+
+      const sampleRate = state.audioCtx ? state.audioCtx.sampleRate : 48000;
+      const wavBlob = encodeWavPcm16(state.pcmChunks, sampleRate);
+      state.pcmChunks = [];
+
+      const clip = state.clips[state.currentIndex];
+      await uploadClipBlob(clip.id, wavBlob, `${clip.id}.wav`, "browser_mic");
+    }
+
+    async function uploadClipBlob(clipId, blob, filename, source) {
+      state.isUploading = true;
+      $("recordBtn").disabled = true;
+      try {
+        const form = new FormData();
+        form.append("audio", blob, filename);
+        form.append("speaker_id", $("speakerInput").value.trim() || "spk_01");
+        form.append("source", source);
+
+        const data = await apiFetch(`/api/clips/${encodeURIComponent(clipId)}`, {
+          method: "POST",
+          body: form,
+        });
+
+        const updated = data.clip;
+        state.summary = data.summary;
+        const idx = state.clips.findIndex((c) => c.id === updated.id);
+        if (idx >= 0) state.clips[idx] = updated;
+        renderAll();
+
+        if (updated.qc_status === "pass") {
+          setBanner(
+            "ok",
+            `Saved ${updated.id} (${updated.duration_sec}s, ${updated.rms_dbfs} dBFS, 16 kHz mono WAV).`
+          );
+          if ($("autoAdvanceToggle").checked) {
+            state.autoAdvanceHandle = setTimeout(() => {
+              goToNextUnrecorded(true);
+            }, 650);
+          }
+        } else {
+          setBanner(
+            "warn",
+            `Saved ${updated.id} with warning (${updated.duration_sec}s): ${(updated.qc_warnings || []).join(" ")}`
+          );
+        }
+      } catch (err) {
+        setBanner("err", err.message);
+      } finally {
+        state.isUploading = false;
+        $("recordBtn").disabled = false;
+        $("recordBtnLabel").textContent = "Tap to Record";
+      }
+    }
+
+    function goToNextUnrecorded(preferAfterCurrent = false) {
+      if (!state.clips.length) return;
+      let target = -1;
+      if (preferAfterCurrent) {
+        for (let i = state.currentIndex + 1; i < state.clips.length; i++) {
+          if (!state.clips[i].recorded) { target = i; break; }
+        }
+      }
+      if (target < 0) {
+        target = state.clips.findIndex((c) => !c.recorded);
+      }
+      if (target >= 0) {
+        state.currentIndex = target;
+        setBanner("", "");
+        renderCurrentClip();
+        renderClipList();
+      } else {
+        setBanner("ok", "All clips in this slice are recorded!");
+      }
+    }
+
+    // ---- Event Bindings ----
+    $("recordBtn").addEventListener("click", () => {
+      if (state.isRecording) stopRecording();
+      else startRecording();
+    });
+
+    $("prevBtn").addEventListener("click", () => {
+      cancelAutoAdvance();
+      if (state.currentIndex > 0) {
+        state.currentIndex--;
+        setBanner("", "");
+        renderCurrentClip();
+        renderClipList();
+      }
+    });
+
+    $("nextBtn").addEventListener("click", () => {
+      cancelAutoAdvance();
+      if (state.currentIndex < state.clips.length - 1) {
+        state.currentIndex++;
+        setBanner("", "");
+        renderCurrentClip();
+        renderClipList();
+      }
+    });
+
+    $("nextUnrecBtn").addEventListener("click", () => {
+      cancelAutoAdvance();
+      goToNextUnrecorded(false);
+    });
+
+    $("sliceSelect").addEventListener("change", async (e) => {
+      cancelAutoAdvance();
+      setBanner("", "");
+      await loadSlice(e.target.value, true);
+    });
+
+    $("fileUploadInput").addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = "";
+      if (!file || !state.clips.length) return;
+      cancelAutoAdvance();
+      const clip = state.clips[state.currentIndex];
+      await uploadClipBlob(clip.id, file, file.name, "file_upload");
+    });
+
+    $("deleteClipBtn").addEventListener("click", async () => {
+      if (!state.clips.length) return;
+      const clip = state.clips[state.currentIndex];
+      if (!confirm(`Clear recorded audio for ${clip.id}?`)) return;
+      try {
+        const data = await apiFetch(`/api/clips/${encodeURIComponent(clip.id)}/audio`, {
+          method: "DELETE",
+        });
+        state.summary = data.summary;
+        state.clips[state.currentIndex] = data.clip;
+        setBanner("warn", `Cleared ${clip.id}.`);
+        renderAll();
+      } catch (err) {
+        setBanner("err", err.message);
+      }
+    });
+
+    document.querySelectorAll(".filter-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.listFilter = btn.dataset.filter;
+        renderClipList();
+      });
+    });
+
+    $("dryRunBtn").addEventListener("click", async () => {
+      const out = $("hfOutput");
+      out.classList.add("show");
+      out.textContent = "Scanning recorded clips...";
+      try {
+        const res = await apiFetch("/api/hf/dry-run", { method: "POST" });
+        out.textContent = JSON.stringify(res, null, 2);
+      } catch (err) {
+        out.textContent = `Error: ${err.message}`;
+      }
+    });
+
+    $("hfPushBtn").addEventListener("click", async () => {
+      if (!confirm("Push recorded clips to Hugging Face Hub as a private dataset?")) return;
+      const out = $("hfOutput");
+      out.classList.add("show");
+      out.textContent = "Packing 16 kHz Audio Dataset and pushing to Hugging Face Hub...";
+      $("hfPushBtn").disabled = true;
+      try {
+        const res = await apiFetch("/api/hf/push", { method: "POST" });
+        out.textContent = JSON.stringify(res, null, 2);
+      } catch (err) {
+        out.textContent = `Error: ${err.message}`;
+      } finally {
+        $("hfPushBtn").disabled = false;
+      }
+    });
+
+    $("unlockForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      state.key = $("unlockInput").value.trim();
+      $("unlockErr").classList.remove("show");
+      try {
+        await initSession();
+      } catch (err) {
+        $("unlockErr").textContent = "Invalid access key.";
+        $("unlockErr").classList.add("show");
+      }
+    });
+
+    // Keyboard shortcuts for fast laptop recording
+    document.addEventListener("keydown", (e) => {
+      const tag = (e.target && e.target.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select") return;
+      if ($("lockOverlay").classList.contains("show")) return;
+
+      if (e.code === "Space") {
+        e.preventDefault();
+        if (state.isRecording) stopRecording();
+        else startRecording();
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        $("prevBtn").click();
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        $("nextBtn").click();
+      } else if (e.key === "n" || e.key === "N") {
+        e.preventDefault();
+        $("nextUnrecBtn").click();
+      } else if (e.key === "p" || e.key === "P") {
+        const player = $("audioPlayer");
+        if (player.src) {
+          e.preventDefault();
+          if (player.paused) player.play();
+          else player.pause();
+        }
+      }
+    });
+
+    initSession();
+  </script>
+</body>
+</html>

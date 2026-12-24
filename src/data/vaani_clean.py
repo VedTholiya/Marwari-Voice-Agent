@@ -169,6 +169,25 @@ def extract_audio(
         ) from exc
 
 
+def parse_raw_sixth_field(audio_path: Optional[str]) -> Optional[str]:
+    """
+    Extract the raw 6th underscore-delimited field of an IISc VAANI basename,
+    whether numeric or alphabetic, for audit logging without assuming identity.
+    """
+    if not audio_path:
+        return None
+    basename = Path(str(audio_path)).name
+    parts = basename.split("_")
+    if len(parts) >= 6 and parts[0] == "IISc" and parts[1] == "VaaniProject":
+        return parts[5]
+    return None
+
+
+def is_unresolved_speaker_id(speaker_id: Optional[str]) -> bool:
+    """Return True if `speaker_id` is a fallback placeholder rather than a parsed candidate."""
+    return not speaker_id or str(speaker_id).startswith("unknown_")
+
+
 def parse_speaker_id(
     audio_path: Optional[str],
     fallback_district: Optional[str] = None,
@@ -251,12 +270,16 @@ def clean_and_filter_vaani_rows(
             fallback_idx=idx,
             strict=strict_speaker_id,
         )
-        if speaker_id.startswith("unknown_"):
+        unresolved = is_unresolved_speaker_id(speaker_id)
+        if unresolved:
             stats["unknown_speaker_ids"] += 1
 
         record: Dict[str, Any] = {
             "speaker_id": speaker_id,
+            "speaker_id_status": "unresolved_fallback" if unresolved else "parsed_numeric_candidate",
+            "raw_sixth_field": parse_raw_sixth_field(audio_path),
             "audio_path": audio_path,
+            "reference_image": row.get("referenceImage") or row.get("reference_image") or None,
             "language": row.get("language") or "unknown",
             "district": row.get("district") or "unknown",
             "gender": row.get("gender") or "unknown",
@@ -390,27 +413,85 @@ def summarize_split(
     duration_key: str = "duration",
     language_key: str = "language",
     district_key: str = "district",
+    split_policy: str = "speaker_disjoint",
 ) -> Dict[str, Any]:
-    """Compute auditable summary stats for train/val speaker-disjoint splits."""
+    """
+    Compute auditable summary stats for train/eval splits.
+
+    Explicitly separates parsed numeric speaker candidates from unresolved fallback
+    placeholders (`unknown_*`) so unresolved rows are never misrepresented as a
+    verified speaker-disjoint split (see docs/vaani-audit.md).
+    """
     train_spks = {str(r[speaker_key]) for r in train_records}
     val_spks = {str(r[speaker_key]) for r in val_records}
     overlap = train_spks & val_spks
+
+    train_parsed_spks = {s for s in train_spks if not is_unresolved_speaker_id(s)}
+    val_parsed_spks = {s for s in val_spks if not is_unresolved_speaker_id(s)}
+    parsed_overlap = train_parsed_spks & val_parsed_spks
+
+    train_unresolved_clips = sum(
+        1 for r in train_records if is_unresolved_speaker_id(str(r[speaker_key]))
+    )
+    val_unresolved_clips = sum(
+        1 for r in val_records if is_unresolved_speaker_id(str(r[speaker_key]))
+    )
+
+    train_basenames = {
+        Path(str(r["audio_path"])).name for r in train_records if r.get("audio_path")
+    }
+    val_basenames = {
+        Path(str(r["audio_path"])).name for r in val_records if r.get("audio_path")
+    }
+    audio_basename_overlap = len(train_basenames & val_basenames)
+
+    train_ref_images = {
+        str(r["reference_image"]) for r in train_records if r.get("reference_image")
+    }
+    val_ref_images = {
+        str(r["reference_image"]) for r in val_records if r.get("reference_image")
+    }
+    ref_image_overlap = train_ref_images & val_ref_images
+    val_seen_ref_image_clips = sum(
+        1
+        for r in val_records
+        if r.get("reference_image") and str(r["reference_image"]) in train_ref_images
+    )
 
     train_sec = sum(float(r.get(duration_key, 0.0)) for r in train_records)
     val_sec = sum(float(r.get(duration_key, 0.0)) for r in val_records)
     total_sec = train_sec + val_sec
 
+    train_dist_counts = dict(sorted(Counter(r.get(district_key, "unknown") for r in train_records).items()))
+    val_dist_counts = dict(sorted(Counter(r.get(district_key, "unknown") for r in val_records).items()))
+
     return {
+        "split_policy": split_policy,
         "train_clips": len(train_records),
         "val_clips": len(val_records),
         "train_speakers": len(train_spks),
         "val_speakers": len(val_spks),
         "speaker_overlap": len(overlap),
+        "train_parsed_speakers": len(train_parsed_spks),
+        "val_parsed_speakers": len(val_parsed_spks),
+        "parsed_speaker_overlap": len(parsed_overlap),
+        "train_unresolved_speaker_clips": train_unresolved_clips,
+        "val_unresolved_speaker_clips": val_unresolved_clips,
+        "speaker_disjoint_verified": (
+            len(parsed_overlap) == 0
+            and train_unresolved_clips == 0
+            and val_unresolved_clips == 0
+        ),
+        "audio_basename_overlap": audio_basename_overlap,
+        "reference_image_overlap_distinct": len(ref_image_overlap),
+        "val_clips_with_seen_reference_image": val_seen_ref_image_clips,
         "train_hours": round(train_sec / 3600.0, 4),
         "val_hours": round(val_sec / 3600.0, 4),
         "val_duration_fraction": round(val_sec / total_sec, 4) if total_sec > 0 else 0.0,
-        "train_languages": dict(Counter(r.get(language_key, "unknown") for r in train_records)),
-        "val_languages": dict(Counter(r.get(language_key, "unknown") for r in val_records)),
-        "train_districts": len({r.get(district_key, "unknown") for r in train_records}),
-        "val_districts": len({r.get(district_key, "unknown") for r in val_records}),
+        "train_languages": dict(sorted(Counter(r.get(language_key, "unknown") for r in train_records).items())),
+        "val_languages": dict(sorted(Counter(r.get(language_key, "unknown") for r in val_records).items())),
+        "train_districts": len(train_dist_counts),
+        "val_districts": len(val_dist_counts),
+        "train_district_counts": train_dist_counts,
+        "val_district_counts": val_dist_counts,
     }
