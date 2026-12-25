@@ -11,6 +11,15 @@
 
 set -euo pipefail
 
+# AMD vLLM native droplets expose /opt/vllm-venv/bin and may have hostname "0" (from 0.29.0-...),
+# which resolves to 0.0.0.0 and breaks PyTorch Gloo unless loopback interface/IP are pinned.
+[[ -d /opt/vllm-venv/bin ]] && export PATH="/opt/vllm-venv/bin:$PATH"
+export GLOO_SOCKET_IFNAME="${GLOO_SOCKET_IFNAME:-lo}"
+export NCCL_SOCKET_IFNAME="${NCCL_SOCKET_IFNAME:-lo}"
+export VLLM_HOST_IP="${VLLM_HOST_IP:-127.0.0.1}"
+export MASTER_ADDR="${MASTER_ADDR:-127.0.0.1}"
+export HF_HUB_DISABLE_TELEMETRY=1
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
@@ -26,6 +35,7 @@ MAX_TOKENS="${MAX_TOKENS:-512}"
 MAX_ROUNDS="${MAX_ROUNDS:-6}"
 SEED="${SEED:-42}"
 RESUME="${RESUME:-0}"
+SKIP_SMOKE="${SKIP_SMOKE:-0}"
 ALLOW_NON_ROCM="${ALLOW_NON_ROCM:-0}"
 
 if [[ -z "${TMUX:-}" && -z "${STY:-}" ]]; then
@@ -115,6 +125,7 @@ print(f"  ✓ Verified private HF dataset write access -> https://huggingface.co
 EOF
 HF_VERIFIED=1
 
+if [[ "$SKIP_SMOKE" != "1" ]]; then
 echo ""
 echo "[P2] Step 1/2: Running exact 24-example vLLM smoke check ($TEACHER_MODEL)..."
 SMOKE_DIR="$(mktemp -d /tmp/p2_smoke_XXXXXX)"
@@ -154,6 +165,10 @@ for r in train_rows[:3]:
 EOF
 rm -rf "$SMOKE_DIR"
 SMOKE_DIR=""
+else
+echo ""
+echo "[P2] Step 1/2: SKIP_SMOKE=1 set (live 24-row smoke already verified); proceeding directly to full generation."
+fi
 
 echo ""
 echo "[P2] Step 2/2: Generating full Phase P2 dataset (train=$N_TRAIN, val=$N_VAL, synth_test=$N_SYNTH_TEST)..."

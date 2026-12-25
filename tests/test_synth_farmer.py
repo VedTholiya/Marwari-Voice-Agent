@@ -564,3 +564,72 @@ def test_end_to_end_mock_synth_pipeline_feeds_sft_gemma_cleanly(tmp_path: Path):
     assert len(ds_clean) == 10 and len(ds_noisy) == 10
     assert any(ex["assistant_turns"] == 2 for ex in ds_noisy.examples)
     assert any(ex["assistant_turns"] == 1 for ex in ds_noisy.examples)
+
+
+def test_foreign_script_guard_catches_bengali_leakage(tmp_path: Path):
+    from src.data.synth_farmer import _has_foreign_script
+
+    assert _has_foreign_script("पीएम कुসুম सोलर पम्प योजना") is True
+    assert _has_foreign_script("पीएम कुसुम सोलर पम्प योजना rate 40% ₹2000") is False
+
+    gold = GoldLeakageGuard(["एकदम अलग वाक्य है जो मेल नहीं खाएगा"])
+    val_jsonl = tmp_path / "val_err.jsonl"
+    val_jsonl.write_text(
+        json.dumps(
+            {
+                "language": "Marwari",
+                "clean_ref": "सोलर पंप योजना किसान हिस्सा",
+                "whisper_hyp": "सोलर पम्प योजन किसान हिसा",
+                "partition": "validation",
+                "allow_p2_noise": True,
+                "subs": 2,
+                "dels": 0,
+                "ins": 0,
+                "ref_words": 5,
+                "cer": 0.12,
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    asr_model = RealASRErrorModel.from_jsonl(val_jsonl)
+    bp = ScenarioBlueprint(
+        scenario_id="p2_test_bengali",
+        split="train",
+        scenario_group="scheme_pm_kusum_farmer_share",
+        intent="govt_scheme",
+        difficulty="clean_core",
+        tool_call={"intent": "govt_scheme", "scheme": "pm_kusum", "query": "farmer_share"},
+        tool_result={"status": "ok", "intent": "govt_scheme", "scheme": "pm_kusum", "farmer_share_pct": 40, "subsidy_pct": 60},
+        prompt_hint="farmer_share",
+    )
+    # Foreign script in noisy_asr MUST force clean Devanagari hybrid_p1_fallback instead of leaking Bengali
+    rec, reason = validate_and_finalize_record(
+        bp,
+        {
+            "clean_text": "पीएम कुसुम सोलर पंप योजना में किसान को कितना हिस्सा देना पड़ेगा जी",
+            "noisy_asr": "पीएम कुসুম सोलर पम्प योजना मे किसान को कितना हिस्सा देना पडेगा जी",
+            "reply_text": "पीएम कुसुम योजना में किसान को 40% हिस्सा देना होगा और सरकार 60% सब्सिडी देगी।",
+        },
+        gold_guard=gold,
+        asr_model=asr_model,
+        rng=random.Random(42),
+    )
+    assert rec is not None and reason == "ok"
+    assert rec["noise_source"] == "hybrid_p1_fallback"
+    assert not _has_foreign_script(rec["noisy_asr"])
+
+    # Foreign script in clean_text MUST be hard rejected
+    rec_bad, reason_bad = validate_and_finalize_record(
+        bp,
+        {
+            "clean_text": "पीएम कुসুম सोलर पंप योजना में किसान को कितना हिस्सा देना पड़ेगा जी",
+            "noisy_asr": "पीएम कुसुम सोलर पम्प योजना मे किसान को कितना हिस्सा देना पडेगा जी",
+            "reply_text": "पीएम कुसुम योजना में किसान को 40% हिस्सा देना होगा और सरकार 60% सब्सिडी देगी।",
+        },
+        gold_guard=gold,
+        asr_model=asr_model,
+        rng=random.Random(42),
+    )
+    assert rec_bad is None and reason_bad == "foreign_script_in_clean"

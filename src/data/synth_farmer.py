@@ -41,6 +41,7 @@ import os
 import random
 import re
 import time
+import unicodedata
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -1584,6 +1585,19 @@ def parse_teacher_json(raw_text: str) -> Optional[Dict[str, str]]:
     return {"clean_text": clean, "noisy_asr": noisy, "reply_text": reply}
 
 
+def _has_foreign_script(text: str) -> bool:
+    """Return True if text contains any non-Devanagari, non-ASCII letter or combining mark (e.g., Bengali/Gujarati/Urdu)."""
+    for ch in unicodedata.normalize("NFC", text):
+        cat = unicodedata.category(ch)
+        if cat[0] in ("L", "M"):
+            cp = ord(ch)
+            is_deva = (0x0900 <= cp <= 0x097F) or (0xA8E0 <= cp <= 0xA8FF)
+            is_ascii_latin = (0x0041 <= cp <= 0x005A) or (0x0061 <= cp <= 0x007A)
+            if not (is_deva or is_ascii_latin):
+                return True
+    return False
+
+
 def _space_aware_cer(clean_norm: str, noisy_norm: str) -> float:
     """Compute character error rate including whitespace splits (so `नागौर -> ना गोर` > 0)."""
     rc = list(clean_norm)
@@ -1627,7 +1641,11 @@ def validate_and_finalize_record(
     if not schema_ok:
         return None, f"invalid_tool_call_schema:{schema_err}"
 
-    # Gate 3: Devanagari script fidelity
+    # Gate 3: Devanagari script fidelity & zero foreign-script leakage (e.g., Bengali tokens from multilingual vocab)
+    if _has_foreign_script(clean_text):
+        return None, "foreign_script_in_clean"
+    if _has_foreign_script(reply_text):
+        return None, "foreign_script_in_reply"
     min_sfr = 0.65 if bp.difficulty == "code_mixed" else 0.85
     if script_fidelity_rate(clean_text) < min_sfr:
         return None, "low_clean_sfr"
@@ -1646,6 +1664,7 @@ def validate_and_finalize_record(
         or cer < 0.015
         or cer > 0.50
         or script_fidelity_rate(noisy_asr) < min_sfr
+        or _has_foreign_script(noisy_asr)
     )
     if not need_fallback:
         # Also trigger fallback if teacher noise deleted/mutated an entity or number
@@ -1658,7 +1677,13 @@ def validate_and_finalize_record(
         noise_source = "hybrid_p1_fallback"
         n_norm = normalize_devanagari(noisy_asr)
         cer = _space_aware_cer(c_norm, n_norm)
-        if c_norm == n_norm or cer < 0.01 or cer > 0.55 or script_fidelity_rate(noisy_asr) < min_sfr:
+        if (
+            c_norm == n_norm
+            or cer < 0.01
+            or cer > 0.55
+            or script_fidelity_rate(noisy_asr) < min_sfr
+            or _has_foreign_script(noisy_asr)
+        ):
             return None, "bad_noise_cer"
 
     # Gate 5: Strict zero Gold-100 contamination on BOTH clean_text and noisy_asr
