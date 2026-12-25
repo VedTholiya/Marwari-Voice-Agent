@@ -72,20 +72,24 @@ def test_slice_partitioning_matches_recording_sheet_and_stratifies_batch2():
 
     slices = compute_slice_assignments(rows)
     counts = Counter(slices.values())
-    assert counts["batch1"] == 30
+    assert counts["batch1_a"] == 15
+    assert counts["batch1_b"] == 15
     assert counts["batch2_a"] == 35
     assert counts["batch2_b"] == 35
 
-    batch1_assigned = {cid for cid, s in slices.items() if s == "batch1"}
+    batch1_assigned = {cid for cid, s in slices.items() if s in ("batch1_a", "batch1_b")}
     assert batch1_assigned == set(BATCH1_IDS)
+    assert slices["gold_001"] == "batch1_a"
+    assert slices["gold_002"] == "batch1_b"
 
-    # Verify intent stratification between batch2_a and batch2_b (differ by at most 1 per intent)
-    intent_a = Counter(r["intent"] for r in rows if slices[r["id"]] == "batch2_a")
-    intent_b = Counter(r["intent"] for r in rows if slices[r["id"]] == "batch2_b")
-    for intent in set(intent_a) | set(intent_b):
-        assert abs(intent_a[intent] - intent_b[intent]) <= 1, (
-            f"Unbalanced intent '{intent}': batch2_a={intent_a[intent]}, batch2_b={intent_b[intent]}"
-        )
+    # Verify intent stratification for BOTH Batch #1 (15+15) and Batch #2 (35+35)
+    for slice_a, slice_b in (("batch1_a", "batch1_b"), ("batch2_a", "batch2_b")):
+        intent_a = Counter(r["intent"] for r in rows if slices[r["id"]] == slice_a)
+        intent_b = Counter(r["intent"] for r in rows if slices[r["id"]] == slice_b)
+        for intent in set(intent_a) | set(intent_b):
+            assert abs(intent_a[intent] - intent_b[intent]) <= 1, (
+                f"Unbalanced intent '{intent}': {slice_a}={intent_a[intent]}, {slice_b}={intent_b[intent]}"
+            )
 
 
 @pytest.mark.parametrize("orig_sr,channels", [(48_000, 2), (44_100, 1), (16_000, 1)])
@@ -183,7 +187,8 @@ def test_store_save_updates_wav_speaker_jsonl_and_manifest_atomically(isolated_k
 
 def test_fastapi_auth_guest_isolation_and_recording_flow(isolated_kit: Path):
     access = AccessConfig.create_for_share(admin_pin="adm123")
-    spk2_token = next(k for k, s in access.guest_sessions.items() if s.locked_speaker == "spk_02")
+    spk2_b1_token = next(k for k, s in access.guest_sessions.items() if s.allowed_slice == "batch1_b")
+    spk2_token = next(k for k, s in access.guest_sessions.items() if s.allowed_slice == "batch2_a")
 
     app = create_app(
         jsonl_path=isolated_kit,
@@ -198,11 +203,32 @@ def test_fastapi_auth_guest_isolation_and_recording_flow(isolated_kit: Path):
     assert client.get("/api/session").status_code == 401
     assert client.get("/api/clips").status_code == 401
 
-    # 2. Admin can see share links and Batch #1
+    # 2. Admin can see all 4 share links (Admin + spk_02 batch1_b + spk_02 batch2_a + spk_03 batch2_b)
     r_sess = client.get("/api/session", headers={"X-Recorder-Key": "adm123"})
     assert r_sess.status_code == 200
     assert r_sess.json()["role"] == "admin"
-    assert len(r_sess.json()["share_links"]) == 3
+    assert r_sess.json()["default_slice"] == "batch1_a"
+    assert len(r_sess.json()["share_links"]) == 4
+
+    # 2b. Batch #1B guest link (spk_02) sees exact 15 clips, can record gold_002, cannot touch gold_001
+    b1b_clips = client.get("/api/clips", headers={"X-Recorder-Key": spk2_b1_token}).json()["clips"]
+    assert len(b1b_clips) == 15
+    assert b1b_clips[0]["id"] == "gold_002"
+    good_wav_b1 = _make_wav_bytes(duration_sec=1.6, sample_rate=48_000, channels=1, amplitude=0.3)
+    assert client.post(
+        "/api/clips/gold_001",
+        headers={"X-Recorder-Key": spk2_b1_token},
+        files={"audio": ("gold_001.wav", good_wav_b1, "audio/wav")},
+        data={"speaker_id": "spk_01"},
+    ).status_code == 403
+    r_b1b_ok = client.post(
+        "/api/clips/gold_002",
+        headers={"X-Recorder-Key": spk2_b1_token},
+        files={"audio": ("gold_002.wav", good_wav_b1, "audio/wav")},
+        data={"speaker_id": "spoofed"},
+    )
+    assert r_b1b_ok.status_code == 200
+    assert r_b1b_ok.json()["clip"]["speaker_id"] == "spk_02"
 
     # 3. Guest (spk_02) is locked to batch2_a and spk_02
     r_guest = client.get("/api/session", headers={"X-Recorder-Key": spk2_token})
@@ -249,8 +275,8 @@ def test_fastapi_auth_guest_isolation_and_recording_flow(isolated_kit: Path):
     assert r_audio.headers["cache-control"] == "no-store"
     assert r_audio.content[:4] == b"RIFF"
 
-    # 8. Admin dry-run reflects the guest's uploaded clip immediately
+    # 8. Admin dry-run reflects both guest uploaded clips immediately
     r_dry = client.post("/api/hf/dry-run", headers={"X-Recorder-Key": "adm123"})
     assert r_dry.status_code == 200
-    assert r_dry.json()["recorded_count"] == 1
-    assert r_dry.json()["by_speaker"] == {"spk_02": 1}
+    assert r_dry.json()["recorded_count"] == 2
+    assert r_dry.json()["by_speaker"] == {"spk_02": 2}

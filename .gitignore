@@ -36,5 +36,6 @@ marwari_gold_eval_kit/audio/*
 # Notebooks & OS
 .ipynb_checkpoints/
 .gradio/
+.agent_sync/
 .DS_Store
 Thumbs.db

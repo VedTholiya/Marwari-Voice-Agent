@@ -178,6 +178,182 @@ def test_resolve_sft_records_blocks_leakage_and_production_dummy_fallback(tmp_pa
     with pytest.raises(ValueError, match="overlap"):
         resolve_sft_records(mode="lora_bf16", train_jsonl=str(train_path), val_jsonl=str(overlap_val))
 
+    # Codex B2 / Claude M1: Identical clean_text with DIFFERENT id/split metadata MUST be rejected!
+    meta_train = tmp_path / "meta_train.jsonl"
+    meta_val = tmp_path / "meta_val.jsonl"
+    meta_train.write_text(
+        json.dumps(
+            {
+                "id": "a",
+                "split": "train",
+                "intent": "mandi_price",
+                "scenario_group": "mandi_pair_methi_didwana",
+                "clean_text": "डीडवाना मंडी में आज मेथी रो भाव बताओ",
+                "noisy_asr": "डिडवाना मंडी में आज मेती रो भाओ बताओ",
+                "assistant_target": "<tool_call>{}</tool_call>\n<reply>ok</reply>",
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    meta_val.write_text(
+        json.dumps(
+            {
+                "id": "b",
+                "split": "val",
+                "intent": "mandi_price",
+                "scenario_group": "mandi_pair_til_alwar",
+                "clean_text": "डीडवाना मंडी में आज मेथी रो भाव बताओ?",
+                "noisy_asr": "डिडवाना मंडी में आज मेथी रो भाओ बताओ",
+                "assistant_target": "<tool_call>{}</tool_call>\n<reply>ok</reply>",
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="overlapping normalized 'clean_text'"):
+        resolve_sft_records(mode="lora_bf16", train_jsonl=str(meta_train), val_jsonl=str(meta_val))
+
+    # Production mode MUST reject official_test, synth_test, raw messages, and Gold-100 leakage
+    bad_test = tmp_path / "bad_test.jsonl"
+    bad_test.write_text(
+        json.dumps(
+            {
+                "id": "c",
+                "split": "val",
+                "partition": "official_test",
+                "allow_p2_noise": False,
+                "clean_text": "अलग सवाल है सा",
+                "noisy_asr": "अलग सवाल हे सा",
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="contaminated"):
+        resolve_sft_records(mode="lora_bf16", train_jsonl=str(meta_train), val_jsonl=str(bad_test))
+
+    bad_msgs = tmp_path / "bad_msgs.jsonl"
+    bad_msgs.write_text(
+        json.dumps(
+            {
+                "id": "d",
+                "split": "val",
+                "clean_text": "अलग सवाल दो सा",
+                "noisy_asr": "अलग सवाल दो सा",
+                "messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "ok"}],
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="forbids raw 'messages'"):
+        resolve_sft_records(mode="lora_bf16", train_jsonl=str(meta_train), val_jsonl=str(bad_msgs))
+
+    bad_gold = tmp_path / "bad_gold.jsonl"
+    bad_gold.write_text(
+        json.dumps(
+            {
+                "id": "g",
+                "split": "val",
+                "clean_text": "आज नागौर मंडी में जीरा रो भाव कांई चाल रह्यो है?",
+                "noisy_asr": "आज ना गोर मंडी में जी रा रो भाओ काई चाल रह्यो है",
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Gold-100"):
+        resolve_sft_records(mode="lora_bf16", train_jsonl=str(meta_train), val_jsonl=str(bad_gold))
+
+    # Codex M10 / Claude Minor: missing gold_jsonl MUST fail closed in lora_bf16!
+    with pytest.raises(FileNotFoundError, match="Gold-100"):
+        resolve_sft_records(
+            mode="lora_bf16",
+            train_jsonl=str(meta_train),
+            val_jsonl=str(bad_gold),
+            gold_jsonl=str(tmp_path / "does_not_exist.jsonl"),
+        )
+
+    # Codex M2: Cross-view leakage (Train.noisy_asr == Val.clean_text) MUST be rejected!
+    xv_train = tmp_path / "xv_train.jsonl"
+    xv_val = tmp_path / "xv_val.jsonl"
+    xv_train.write_text(
+        json.dumps(
+            {
+                "id": "x1",
+                "split": "train",
+                "intent": "mandi_price",
+                "scenario_group": "mandi_pair_methi_didwana",
+                "clean_text": "डीडवाना मंडी में मेथी रो भाव बताओ",
+                "noisy_asr": "डिडवाना मंडी में मेती रो भाओ बताओ",
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    xv_val.write_text(
+        json.dumps(
+            {
+                "id": "x2",
+                "split": "val",
+                "intent": "mandi_price",
+                "scenario_group": "mandi_pair_til_alwar",
+                "clean_text": "डिडवाना मंडी में मेती रो भाओ बताओ",
+                "noisy_asr": "कुछ अलग सवाल है सा",
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="cross-view"):
+        resolve_sft_records(mode="lora_bf16", train_jsonl=str(xv_train), val_jsonl=str(xv_val))
+
+    # Codex B2: Atomic (crop, mandi) overlap across compound vs single call MUST be rejected!
+    ap_train = tmp_path / "ap_train.jsonl"
+    ap_val = tmp_path / "ap_val.jsonl"
+    ap_train.write_text(
+        json.dumps(
+            {
+                "id": "p1",
+                "split": "train",
+                "intent": "mandi_price",
+                "scenario_group": "mandi_cmp_jeera_merta_nagaur",
+                "clean_text": "मेड़ता अर नागौर में जीरा रो भाव बताओ",
+                "noisy_asr": "मेरता अर नागोर में जी रा रो भाओ बताओ",
+                "tool_call": {"intent": "mandi_price", "crop": "jeera", "mandi": "merta,nagaur", "day": "today"},
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    ap_val.write_text(
+        json.dumps(
+            {
+                "id": "p2",
+                "split": "val",
+                "intent": "mandi_price",
+                "scenario_group": "mandi_pair_jeera_nagaur",
+                "clean_text": "नागौर अनाज बाजार में जीरा रो ताजा मूल्य बताओ",
+                "noisy_asr": "नागोर अनाज बाजार में जी रा रो ताजा मूल्य बताओ",
+                "tool_call": {"intent": "mandi_price", "crop": "jeera", "mandi": "nagaur", "day": "today"},
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="atomic"):
+        resolve_sft_records(mode="lora_bf16", train_jsonl=str(ap_train), val_jsonl=str(ap_val))
+
 
 def test_gemma_lora_config_excludes_vision_tower_on_multimodal_gemma3():
     from peft import get_peft_model
@@ -216,6 +392,12 @@ def test_compute_training_schedule_reaches_requested_max_steps_in_dryrun():
     assert epochs == 3
     assert total_steps == 5
     assert warmup_steps == 0
+
+    # Codex minor: explicit epochs=1 with max_steps=100 over 10 batches must cap total_steps at 10
+    ep2, tot2, _ = compute_training_schedule(
+        num_batches=10, grad_accum=1, epochs=1, max_steps=100, mode="dryrun", warmup_ratio=0.05
+    )
+    assert ep2 == 1 and tot2 == 10
 
 
 def test_train_sft_end_to_end_reaches_5_steps_excludes_vision_and_overwrites_stale_adapter(
@@ -283,3 +465,128 @@ def test_train_sft_end_to_end_reaches_5_steps_excludes_vision_and_overwrites_sta
     # Verify saved best_val_ce matches the actual best trained epoch (not baseline)
     trained_ces = [h["val"]["val_ce_loss"] for h in payload["history"] if h["epoch"] > 0]
     assert payload["best_val_ce"] == pytest.approx(min(trained_ces))
+    # Claude M3 & Codex M7: verify BOTH clean and noisy val metrics + content-only BPB are logged!
+    assert payload["best_val_clean"] is not None
+    assert payload["best_val_noisy"] is not None
+    assert "val_content_bpb" in payload["best_val_clean"]
+    assert "val_content_bpb" in payload["best_val_noisy"]
+    assert payload["retained_train_ids"] and payload["train_targets_sha256"]
+
+
+def test_two_step_multi_turn_masking_zero_gradient_on_tool_result():
+    tok = _DummyChatTokenizer()
+    two_step_rec = {
+        "clean_text": "आज नागौर मंडी में जीरा रो भाव कांई है?",
+        "noisy_asr": "आज ना गोर मंडी में जी रा रो भाओ काई है",
+        "tool_call_text": '<tool_call>{"intent":"mandi_price","crop":"jeera","mandi":"nagaur","day":"today"}</tool_call>',
+        "tool_result_text": '<tool_result>{"status":"ok","quotes":[{"mandi":"nagaur","crop":"jeera","modal_price":24500}]}</tool_result>',
+        "reply_text": "<reply>आज नागौर मंडी में जीरा रो औसत भाव 24500 रुपया क्विंटल है।</reply>",
+    }
+    clarify_rec = {
+        "clean_text": "आज रो भाव बताओ",
+        "noisy_asr": "आज रो भाओ बताओ",
+        "tool_call_text": '<tool_call>{"intent":"clarify","missing":["crop","mandi"]}</tool_call>',
+        "tool_result_text": None,
+        "reply_text": "<reply>कृपया फसल अर मंडी रो नाम बताओ सा।</reply>",
+    }
+
+    # _DummyChatTokenizer is 1-token-per-char; use max_seq_len=2048 so full 5-turn char string fits
+    ds_noisy = FarmerSFTDataset([two_step_rec, clarify_rec], tokenizer=tok, input_field="noisy_asr", max_seq_len=2048)
+    ds_clean = FarmerSFTDataset([two_step_rec, clarify_rec], tokenizer=tok, input_field="clean_text", max_seq_len=2048)
+    assert len(ds_noisy) == 2 and len(ds_clean) == 2
+    assert ds_noisy[0]["assistant_turns"] == 2
+    assert ds_noisy[1]["assistant_turns"] == 1
+    assert ds_noisy[0]["input_ids"] != ds_clean[0]["input_ids"]
+
+    # Confirm the middle <tool_result> turn is strictly -100 while BOTH assistant turns are unmasked
+    ex0 = ds_noisy[0]
+    labels = ex0["labels"]
+    # Transition count: -100 -> supervised (Turn 1) -> -100 (<tool_result>) -> supervised (Turn 2)
+    transitions = sum(
+        1 for a, b in zip(labels, labels[1:]) if (a == -100) != (b == -100)
+    )
+    assert transitions == 3, f"Expected 3 mask transitions for 2-step turn, got {transitions}"
+
+    # Verify exact zero gradient leakage on ALL masked positions (including <tool_result>)
+    collator = CausalLMSFTCollator(pad_token_id=tok.pad_token_id)
+    batch = collator([ds_noisy[0], ds_noisy[1]])
+    B, T = batch["input_ids"].shape
+    V = 300
+    torch.manual_seed(42)
+    logits = torch.randn(B, T, V, requires_grad=True)
+    loss = F.cross_entropy(
+        logits[:, :-1, :].contiguous().view(-1, V),
+        batch["labels"][:, 1:].contiguous().view(-1),
+        ignore_index=-100,
+    )
+    loss.backward()
+    grad_norms = logits.grad.norm(dim=-1)
+    masked_pos = batch["labels"][:, 1:] == -100
+    assert grad_norms[:, :-1][masked_pos].max().item() == 0.0
+    assert grad_norms[:, :-1][~masked_pos].min().item() > 0.0
+
+
+def test_paired_eligibility_filter_and_intent_driven_two_step_contract():
+    from src.slm.sft_gemma import build_two_step_messages
+
+    tok = _DummyChatTokenizer()
+    # Action intent missing tool_result_text MUST raise
+    with pytest.raises(ValueError, match="requires non-empty 'tool_result_text'"):
+        build_two_step_messages(
+            {
+                "id": "x1",
+                "intent": "mandi_price",
+                "clean_text": "q",
+                "noisy_asr": "q",
+                "tool_call_text": '<tool_call>{"intent":"mandi_price"}</tool_call>',
+                "tool_result_text": None,
+                "reply_text": "<reply>r</reply>",
+            }
+        )
+    # Non-action intent with tool_result_text MUST raise
+    with pytest.raises(ValueError, match="must not include 'tool_result_text'"):
+        build_two_step_messages(
+            {
+                "id": "x2",
+                "intent": "clarify",
+                "clean_text": "q",
+                "noisy_asr": "q",
+                "tool_call_text": '<tool_call>{"intent":"clarify","missing":["crop"]}</tool_call>',
+                "tool_result_text": "<tool_result>{}</tool_result>",
+                "reply_text": "<reply>r</reply>",
+            }
+        )
+
+    # Codex B6 / Claude M11: Asymmetric length records -> paired filter retains exact same IDs!
+    short_ok = {
+        "id": "rec_keep",
+        "clean_text": "जीरा भाव",
+        "noisy_asr": "जी रा भाओ",
+        "assistant_target": "<tool_call>{}</tool_call>\n<reply>ok</reply>",
+    }
+    long_noisy = {
+        "id": "rec_drop_noisy",
+        "clean_text": "जीरा भाव",
+        "noisy_asr": "जी रा " * 80,
+        "assistant_target": "<tool_call>{}</tool_call>\n<reply>ok</reply>",
+    }
+    long_clean = {
+        "id": "rec_drop_clean",
+        "clean_text": "जीरा " * 80,
+        "noisy_asr": "जी रा भाओ",
+        "assistant_target": "<tool_call>{}</tool_call>\n<reply>ok</reply>",
+    }
+    recs = [short_ok, long_noisy, long_clean]
+    # Without paired filter, clean vs noisy retain DIFFERENT IDs (reproduces B6/M11!)
+    ds_clean_unpaired = FarmerSFTDataset(recs, tokenizer=tok, input_field="clean_text", max_seq_len=700, require_paired_fit=False)
+    ds_noisy_unpaired = FarmerSFTDataset(recs, tokenizer=tok, input_field="noisy_asr", max_seq_len=700, require_paired_fit=False)
+    assert ds_clean_unpaired.retained_ids == ["rec_keep", "rec_drop_noisy"]
+    assert ds_noisy_unpaired.retained_ids == ["rec_keep", "rec_drop_clean"]
+
+    # With require_paired_fit=True, BOTH arms retain the exact same intersection and target hash!
+    ds_clean = FarmerSFTDataset(recs, tokenizer=tok, input_field="clean_text", max_seq_len=700, require_paired_fit=True)
+    ds_noisy = FarmerSFTDataset(recs, tokenizer=tok, input_field="noisy_asr", max_seq_len=700, require_paired_fit=True)
+    assert ds_clean.retained_ids == ["rec_keep"]
+    assert ds_noisy.retained_ids == ["rec_keep"]
+    assert ds_clean.targets_sha256 == ds_noisy.targets_sha256
+    assert ds_clean.dropped_truncated == 2 and ds_noisy.dropped_truncated == 2

@@ -75,7 +75,47 @@ BATCH1_IDS: Tuple[str, ...] = (
 )
 BATCH1_ID_SET = frozenset(BATCH1_IDS)
 
-VALID_SLICES = ("all", "batch1", "batch2", "batch2_a", "batch2_b")
+# Stratified 15 + 15 split of Batch #1 so two speakers (spk_01 & spk_02) each cover
+# every Batch #1 intent without confounding speaker identity with intent.
+# Keeps already-recorded `gold_001` in `batch1_a` (spk_01).
+BATCH1_A_IDS: Tuple[str, ...] = (
+    "gold_001",
+    "gold_003",
+    "gold_005",
+    "gold_007",
+    "gold_009",
+    "gold_031",
+    "gold_033",
+    "gold_035",
+    "gold_051",
+    "gold_053",
+    "gold_055",
+    "gold_057",
+    "gold_076",
+    "gold_078",
+    "gold_091",
+)
+BATCH1_B_IDS: Tuple[str, ...] = (
+    "gold_002",
+    "gold_004",
+    "gold_006",
+    "gold_008",
+    "gold_010",
+    "gold_032",
+    "gold_034",
+    "gold_036",
+    "gold_052",
+    "gold_054",
+    "gold_056",
+    "gold_058",
+    "gold_077",
+    "gold_092",
+    "gold_093",
+)
+BATCH1_A_ID_SET = frozenset(BATCH1_A_IDS)
+BATCH1_B_ID_SET = frozenset(BATCH1_B_IDS)
+
+VALID_SLICES = ("all", "batch1", "batch1_a", "batch1_b", "batch2", "batch2_a", "batch2_b")
 _SPEAKER_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$")
 
 # Quality control thresholds
@@ -127,20 +167,23 @@ def validate_speaker_id(speaker_id: str) -> str:
 def compute_slice_assignments(records: Sequence[Dict[str, Any]]) -> Dict[str, str]:
     """
     Assign each clip ID to its primary recording slice:
-    - `batch1` (30 starter clips, exact IDs from gold_eval_recording_sheet.md)
-    - `batch2_a` (35 clips, stratified across intent + difficulty)
-    - `batch2_b` (35 clips, stratified across intent + difficulty)
+    - `batch1_a` (15 clips, stratified across Batch #1 intents, spk_01 including gold_001)
+    - `batch1_b` (15 clips, stratified across Batch #1 intents, spk_02)
+    - `batch2_a` (35 clips, stratified across Batch #2 intent + difficulty)
+    - `batch2_b` (35 clips, stratified across Batch #2 intent + difficulty)
 
-    Stratifying Batch #2 across (intent, difficulty) prevents confounding
-    speaker identity (`spk_02` vs `spk_03`) with intent or query difficulty.
+    Stratifying both Batch #1 and Batch #2 across intents prevents confounding
+    speaker identity with intent or query difficulty.
     """
     assignments: Dict[str, str] = {}
     batch2_buckets: Dict[Tuple[str, str], List[str]] = defaultdict(list)
 
     for rec in records:
         clip_id = rec["id"]
-        if clip_id in BATCH1_ID_SET:
-            assignments[clip_id] = "batch1"
+        if clip_id in BATCH1_A_ID_SET:
+            assignments[clip_id] = "batch1_a"
+        elif clip_id in BATCH1_B_ID_SET:
+            assignments[clip_id] = "batch1_b"
         else:
             key = (str(rec.get("intent", "")), str(rec.get("difficulty", "")))
             batch2_buckets[key].append(clip_id)
@@ -166,6 +209,8 @@ def compute_slice_assignments(records: Sequence[Dict[str, Any]]) -> Dict[str, st
 def clip_in_slice(clip_id: str, primary_slice: str, requested_slice: str) -> bool:
     if requested_slice == "all":
         return True
+    if requested_slice == "batch1":
+        return primary_slice in ("batch1_a", "batch1_b")
     if requested_slice == "batch2":
         return primary_slice in ("batch2_a", "batch2_b")
     return primary_slice == requested_slice
@@ -464,7 +509,7 @@ class GoldEvalStore:
         return {
             "id": clip_id,
             "slice": primary_slice,
-            "batch": "batch1" if primary_slice == "batch1" else "batch2",
+            "batch": "batch1" if primary_slice in ("batch1_a", "batch1_b") else "batch2",
             "speaker_id": rec.get("speaker_id", "spk_01"),
             "intent": rec["intent"],
             "difficulty": rec["difficulty"],

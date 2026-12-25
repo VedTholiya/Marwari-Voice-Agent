@@ -64,18 +64,24 @@ class AccessConfig:
     @classmethod
     def create_for_share(cls, admin_pin: Optional[str] = None) -> "AccessConfig":
         admin_key = admin_pin.strip() if admin_pin else secrets.token_urlsafe(9)
-        spk2_key = secrets.token_urlsafe(9)
-        spk3_key = secrets.token_urlsafe(9)
+        spk2_b1_key = secrets.token_urlsafe(9)
+        spk2_b2_key = secrets.token_urlsafe(9)
+        spk3_b2_key = secrets.token_urlsafe(9)
         return cls(
             require_auth=True,
             admin_key=admin_key,
             guest_sessions={
-                spk2_key: AuthSession(
+                spk2_b1_key: AuthSession(
+                    role="guest",
+                    allowed_slice="batch1_b",
+                    locked_speaker="spk_02",
+                ),
+                spk2_b2_key: AuthSession(
                     role="guest",
                     allowed_slice="batch2_a",
                     locked_speaker="spk_02",
                 ),
-                spk3_key: AuthSession(
+                spk3_b2_key: AuthSession(
                     role="guest",
                     allowed_slice="batch2_b",
                     locked_speaker="spk_03",
@@ -99,11 +105,12 @@ class AccessConfig:
         base = base_url.rstrip("/")
         if not self.require_auth:
             return {
-                "Ved (Batch #1 · spk_01)": f"{base}/?slice=batch1&speaker=spk_01",
+                "Ved (Batch #1A · 15 clips · spk_01)": f"{base}/?slice=batch1_a&speaker=spk_01",
+                "All Batch #1 (30 clips)": f"{base}/?slice=batch1&speaker=spk_01",
                 "All 100 Clips": f"{base}/?slice=all&speaker=spk_01",
             }
         links: Dict[str, str] = {
-            "Admin (Ved · Batch #1)": f"{base}/?{urlencode({'key': self.admin_key, 'slice': 'batch1', 'speaker': 'spk_01'})}",
+            "Admin (Ved · Batch #1A · 15)": f"{base}/?{urlencode({'key': self.admin_key, 'slice': 'batch1_a', 'speaker': 'spk_01'})}",
         }
         for token, sess in self.guest_sessions.items():
             label = f"Guest ({sess.locked_speaker} · {sess.allowed_slice})"
@@ -176,7 +183,7 @@ def create_app(
             "role": session.role,
             "allowed_slice": session.allowed_slice,
             "locked_speaker": session.locked_speaker,
-            "default_slice": "batch1" if session.role == "admin" else session.allowed_slice,
+            "default_slice": "batch1_a" if session.role == "admin" else session.allowed_slice,
             "default_speaker": "spk_01" if session.role == "admin" else session.locked_speaker,
             "repo": app.state.repo,
             "public_url": app.state.public_url if session.role == "admin" else None,
@@ -352,16 +359,16 @@ def _print_banner(local_url: str, public_url: Optional[str], access: AccessConfi
     print("=" * 72)
     if access.require_auth:
         local_links = access.build_share_links(local_url)
-        print(f"  Laptop (Admin)  : {local_links['Admin (Ved · Batch #1)']}")
+        print(f"  Laptop (Admin)  : {local_links['Admin (Ved · Batch #1A · 15)']}")
     else:
-        print(f"  Laptop (Local)  : {local_url}/?slice=batch1&speaker=spk_01")
+        print(f"  Laptop (Local)  : {local_url}/?slice=batch1_a&speaker=spk_01")
 
     if public_url:
         print("\n  Shareable HTTPS Links (works on Android Chrome & iOS Safari):")
         for label, link in access.build_share_links(public_url).items():
-            print(f"    - {label:28s}: {link}")
+            print(f"    - {label:30s}: {link}")
         print("\n  Notes:")
-        print("    * Guest links lock speaker_id and slice (cannot access HF Push or Batch #1).")
+        print("    * Guest links lock speaker_id and slice (cannot access HF Push or other slices).")
         print("    * Keep this terminal running while remote speakers record.")
     else:
         print("\n  Running in local-only mode (no public HTTPS tunnel).")
