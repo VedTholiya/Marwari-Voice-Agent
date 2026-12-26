@@ -429,6 +429,10 @@ class GemmaSLMBackend:
     Gemma-3-4B-IT (+ optional Phase P3a/P3b LoRA adapter) using exact `sft_gemma.py`
     chat template policy, `add_special_tokens=False` tokenization, and explicit
     `[eos_token_id, <end_of_turn>]` stopping.
+
+    Supports `load_in_4bit=True` (NF4 via bitsandbytes, ~3 GB VRAM) for 15 GB GPUs such as
+    Google Colab T4, using native BF16 compute when supported and FP32 compute on non-BF16 GPUs
+    to avoid Gemma-3 FP16 activation overflow.
     """
 
     def __init__(
@@ -437,14 +441,22 @@ class GemmaSLMBackend:
         adapter_id: Optional[str] = DEFAULT_SLM_ADAPTER_ID,
         device: str = "auto",
         dtype: str = "auto",
+        load_in_4bit: bool = False,
     ) -> None:
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
         self.base_model_id = base_model_id
         self.adapter_id = adapter_id
-        # Refuse silent FP16 fallback for Gemma-3 (can overflow on non-BF16 GPUs)
-        self.device, self.dtype = _resolve_device_and_dtype(device, dtype, allow_fp16_auto=False)
+        self.load_in_4bit = bool(load_in_4bit)
+        # Refuse silent FP16 fallback for Gemma-3 (can overflow on non-BF16 GPUs);
+        # when load_in_4bit=True on non-BF16 GPUs (e.g. T4), intentionally keep FP32 non-quantized dtype.
+        with warnings.catch_warnings():
+            if self.load_in_4bit:
+                warnings.simplefilter("ignore", RuntimeWarning)
+            self.device, self.dtype = _resolve_device_and_dtype(device, dtype, allow_fp16_auto=False)
+        if self.load_in_4bit and not self.device.startswith("cuda"):
+            raise ValueError("load_in_4bit=True requires a CUDA/ROCm GPU (not supported on CPU).")
 
         if adapter_id:
             try:
@@ -455,15 +467,41 @@ class GemmaSLMBackend:
             self.tokenizer = AutoTokenizer.from_pretrained(base_model_id)
         self.policy: ChatTemplatePolicy = resolve_chat_template_policy(self.tokenizer)
 
-        base_model = _load_pretrained_compat(
-            AutoModelForCausalLM, base_model_id, self.dtype
-        ).to(self.device)
-        if adapter_id:
-            from peft import PeftModel
+        if self.load_in_4bit:
+            from transformers import BitsAndBytesConfig
 
-            self.model = PeftModel.from_pretrained(base_model, adapter_id).to(self.device)
+            compute_dtype = torch.bfloat16 if native_bf16_supported() else torch.float32
+            bnb_cfg = BitsAndBytesConfig(
+                load_in_4bit=True,
+                bnb_4bit_quant_type="nf4",
+                bnb_4bit_use_double_quant=True,
+                bnb_4bit_compute_dtype=compute_dtype,
+            )
+            # Pass self.dtype explicitly so embeddings, norms, and lm_head stay FP32 on T4 (never FP16 overflow),
+            # and do NOT call `.to(device)` on 4-bit bitsandbytes models.
+            base_model = _load_pretrained_compat(
+                AutoModelForCausalLM,
+                base_model_id,
+                self.dtype,
+                quantization_config=bnb_cfg,
+                device_map={"": self.device},
+            )
+            if adapter_id:
+                from peft import PeftModel
+
+                self.model = PeftModel.from_pretrained(base_model, adapter_id)
+            else:
+                self.model = base_model
         else:
-            self.model = base_model
+            base_model = _load_pretrained_compat(
+                AutoModelForCausalLM, base_model_id, self.dtype
+            ).to(self.device)
+            if adapter_id:
+                from peft import PeftModel
+
+                self.model = PeftModel.from_pretrained(base_model, adapter_id).to(self.device)
+            else:
+                self.model = base_model
         self.model.eval()
         self._torch = torch
 
@@ -1056,6 +1094,7 @@ def build_agent(
     enable_tts: bool = False,
     device: str = "auto",
     dtype: str = "auto",
+    load_in_4bit: bool = False,
 ) -> MarwariVoiceAgent:
     """Factory creating either an offline `--mock` pipeline or live HF Whisper + Gemma-3 pipeline."""
     tts: TTSBackend = EdgeTTSBackend(voice=tts_voice) if enable_tts else NullTTSBackend()
@@ -1072,6 +1111,7 @@ def build_agent(
             adapter_id=adapter_id or None,
             device=device,
             dtype=dtype,
+            load_in_4bit=load_in_4bit,
         ),
         tts_backend=tts,
     )
@@ -1099,6 +1139,11 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p.add_argument("--tts-voice", type=str, default=DEFAULT_TTS_VOICE)
     p.add_argument("--device", type=str, default="auto", choices=["auto", "cuda", "cpu"])
     p.add_argument("--dtype", type=str, default="auto", choices=["auto", "bfloat16", "float16", "float32"])
+    p.add_argument(
+        "--load-in-4bit",
+        action="store_true",
+        help="Load Gemma-3-4B in 4-bit NF4 (bitsandbytes, ~3 GB VRAM) for 15 GB GPUs such as Google Colab T4.",
+    )
     p.add_argument("--json", action="store_true", help="Print full structured trace as JSON.")
     return p.parse_args(argv)
 
@@ -1118,6 +1163,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         enable_tts=use_tts,
         device=args.device,
         dtype=args.dtype,
+        load_in_4bit=bool(args.load_in_4bit),
     )
     if args.audio:
         trace = agent.run_audio(args.audio, synthesize_audio=use_tts, tts_voice=args.tts_voice)

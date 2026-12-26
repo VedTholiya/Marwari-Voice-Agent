@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import types
 from pathlib import Path
@@ -349,3 +350,76 @@ def test_gradio_demo_blocks_error_boundaries_and_gold_zero_leakage(tmp_path: Pat
     assert "| **Schema Validation** | PASS |" in diag1
     assert "| **Grounding Gate** | PASS |" in diag1
     assert f"simulated_agri_snapshot ({SNAPSHOT_DATE})" in diag1
+
+
+def test_gemma_4bit_guards_and_colab_notebook_validity(monkeypatch: pytest.MonkeyPatch):
+    import re
+    import transformers
+    import peft
+
+    # 1. load_in_4bit=True MUST reject CPU cleanly
+    with pytest.raises(ValueError, match="load_in_4bit=True requires"):
+        GemmaSLMBackend(
+            base_model_id="google/gemma-3-4b-it",
+            adapter_id=None,
+            device="cpu",
+            load_in_4bit=True,
+        )
+
+    # 2. On CUDA with load_in_4bit=True, MUST pass real BitsAndBytesConfig + dtype=FP32 (on T4) + device_map and NEVER call .to()
+    called: Dict[str, Any] = {"to_called": False}
+
+    class _Fake4BitModel:
+        def to(self, *args: Any, **kwargs: Any):
+            called["to_called"] = True
+            raise AssertionError(".to() must NOT be called on 4-bit bitsandbytes models!")
+
+        def eval(self):
+            return self
+
+    def _fake_from_pretrained(model_id: str, **kwargs: Any):
+        called["model_id"] = model_id
+        called["model_kwargs"] = kwargs
+        return _Fake4BitModel()
+
+    def _fake_peft_from_pretrained(base: Any, adapter_id: str):
+        called["adapter_id"] = adapter_id
+        return _Fake4BitModel()
+
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **kw: _DummyChatTokenizer())
+    monkeypatch.setattr(transformers.AutoModelForCausalLM, "from_pretrained", _fake_from_pretrained)
+    monkeypatch.setattr(peft.PeftModel, "from_pretrained", _fake_peft_from_pretrained)
+    monkeypatch.setattr("src.demo.agent_pipeline.native_bf16_supported", lambda: False)
+
+    backend = GemmaSLMBackend(
+        base_model_id="google/gemma-3-4b-it",
+        adapter_id="Ved-iitm/gemma-3-4b-marwari-noisy-sft",
+        device="cuda",
+        dtype="auto",
+        load_in_4bit=True,
+    )
+    assert backend.load_in_4bit is True
+    assert called["to_called"] is False
+    assert called["model_kwargs"]["device_map"] == {"": "cuda"}
+    # Claude M1: non-quantized embeddings/norms MUST stay FP32 on non-BF16 GPUs (T4)
+    assert called["model_kwargs"].get("dtype", called["model_kwargs"].get("torch_dtype")) == torch.float32
+    qcfg = called["model_kwargs"]["quantization_config"]
+    assert qcfg.load_in_4bit is True
+    assert qcfg.bnb_4bit_quant_type == "nf4"
+    assert qcfg.bnb_4bit_compute_dtype == torch.float32
+    assert called["adapter_id"] == "Ved-iitm/gemma-3-4b-marwari-noisy-sft"
+
+    # 3. Colab notebook MUST be valid nbformat 4 JSON with zero leaked HF tokens, private share default, and real HF repos
+    nb_path = Path(__file__).resolve().parents[1] / "notebooks" / "colab_demo.ipynb"
+    assert nb_path.exists()
+    raw = nb_path.read_text(encoding="utf-8")
+    assert not re.search(r"hf_[A-Za-z0-9]{20,}", raw)
+    nb = json.loads(raw)
+    assert nb["nbformat"] == 4 and len(nb["cells"]) >= 5
+    full_src = "\n".join("".join(c.get("source", [])) for c in nb["cells"])
+    assert "Ved-iitm/whisper-v3-turbo-marwari-vaani" in full_src
+    assert "Ved-iitm/gemma-3-4b-marwari-noisy-sft" in full_src
+    assert "Ved-iitm/gemma-3-4b-marwari-clean-sft" in full_src
+    assert "google/gemma-3-4b-it" in full_src
+    assert "SHARE_LINK = False" in full_src
+    assert "load_in_4bit=" in full_src

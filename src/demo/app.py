@@ -254,6 +254,16 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p.add_argument("--tts-voice", type=str, default=DEFAULT_TTS_VOICE)
     p.add_argument("--device", type=str, default="auto", choices=["auto", "cuda", "cpu"])
     p.add_argument("--dtype", type=str, default="auto", choices=["auto", "bfloat16", "float16", "float32"])
+    p.add_argument(
+        "--load-in-4bit",
+        action="store_true",
+        help="Load Gemma-3-4B in 4-bit NF4 (bitsandbytes, ~3 GB VRAM) for 15 GB GPUs such as Google Colab T4.",
+    )
+    p.add_argument(
+        "--share",
+        action="store_true",
+        help="Opt-in temporary public gradio.live link (OFF by default; Colab inline iframe works without share).",
+    )
     p.add_argument("--host", type=str, default="127.0.0.1")
     p.add_argument("--port", type=int, default=7860)
     return p.parse_args(argv)
@@ -270,14 +280,16 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         enable_tts=bool(args.allow_external_tts),
         device=args.device,
         dtype=args.dtype,
+        load_in_4bit=bool(args.load_in_4bit),
     )
+    quant_tag = " [4-bit NF4]" if args.load_in_4bit else ""
     mode_label = (
         "Mock Offline CPU Preview | Simulated agricultural data"
         if args.mock
-        else f"Live models (Whisper={args.whisper_model}, SLM={args.adapter or args.base_model}) | Simulated agricultural data"
+        else f"Live models (Whisper={args.whisper_model}, SLM={args.adapter or args.base_model}{quant_tag}) | Simulated agricultural data"
     )
     demo = build_demo(agent, mode_label=mode_label, default_tts_voice=args.tts_voice)
-    demo.launch(server_name=args.host, server_port=args.port, share=False)
+    demo.launch(server_name=args.host, server_port=args.port, share=bool(args.share))
 
 
 if __name__ == "__main__":
