@@ -1,8 +1,8 @@
 # Marwari Voice Agent: Living Architecture, Evidence & Learning Map
 
-> **Last updated:** 26 December 2026 (`HEAD`: `a8ef616`)
+> **Last updated:** 26 December 2026 (post-Phase P3a + Live MVP verification)
 > **Hard compute deadline:** **4 January 2027 EOD** (travel Jan 5/6; \$100 AMD MI300X credits expire Jan 7)
-> **MI300X budget spent:** about **\$2 / \$100** (about \$98 remaining across P3a, P3b, and P4)
+> **MI300X budget spent:** about **\$3.20 / \$100** (about \$96.80 remaining across P3b and P4)
 > **Source of truth:** [STATUS.md](../STATUS.md) (live verified state), [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md) (research design), [docs/decisions.md](decisions.md) (locked choices)
 
 ---
@@ -46,8 +46,8 @@ flowchart LR
 | **Phase P1 (ASR)** | DONE (Dec 24) | MI300X PyTorch (`20m 55s`, ~\$0.70) | `Ved-iitm/whisper-v3-turbo-marwari-vaani` | Official Test WER **`36.06%`** (CER `18.36%`, SFR `100.00%`); **Marwari `38.14%`** (down from `65.51%` zero-shot val); `referenceImage` gap `+0.11` pts |
 | **Gold Batch #1** | DONE (Dec 25) | Local recorder UI (`30/30` clips) | `Ved-iitm/marwari-farmer-voice-eval-100` | `30/30` 16 kHz mono WAVs (`spk_01`: 15, `spk_02`: 15, `0` QC warnings), sealed for P4 |
 | **Phase P2 (Data)** | DONE (Dec 25) | MI300X vLLM (`21m 14s`, ~\$0.85) | `Ved-iitm/marwari-farmer-sft-5k` | Exact `4,500 / 500 / 500` paired rows (`65.37%` acceptance, `0` foreign script, `0` Gold leakage, `mean_noisy_vs_clean_cer=6.36%`) |
-| **Phase P3a (SFT)** | **NEXT (Dec 26)** | MI300X PyTorch (est. 30 to 40 min) | `Ved-iitm/gemma-3-4b-marwari-{clean,noisy}-sft` | Matched Clean-SFT vs Noisy-ASR-SFT evaluated on both `val_clean` and `val_noisy` |
-| **Live Voice MVP** | Code built & CPU-tested (Dec 26) | Local / Gradio 6.33 | `src/demo/` | End-to-end two-step pipeline + Gradio UI (`--mock` verified; live adapter run pending P3a) |
+| **Phase P3a (SFT)** | **DONE (Dec 26)** | MI300X PyTorch (`25m 15s`, ~\$1.20) | `Ved-iitm/gemma-3-4b-marwari-{clean,noisy}-sft` | Paired parity (`846` steps); Noisy-SFT cut `val_noisy` CE `-30.2%` (`0.2014 -> 0.1405`) and shrank Clean->Noisy gap `90.7%` (`+0.0713 -> +0.0066`) |
+| **Live Voice MVP** | **DONE & Live-Smoked (Dec 26)** | MI300X live smoke + Local Gradio 6.33 | `src/demo/` | `6/6` locked intents + 1 real VAANI audio clip passed on live `Whisper P1` + `Gemma-3-4B Noisy-SFT` (`schema=True`, `grounding=pass`, `2.4 to 3.9s` eager) |
 | **Phase P3b (RL)** | Planned (Dec 27-28) | MI300X PyTorch | `Ved-iitm/gemma-3-4b-marwari-noisy-grpo` | 4 deterministic Python rewards (`schema`, `slots`, `grounded`, `voice_style`); GRPO with verifier-scored DPO fallback |
 | **Gold Batch #2** | Planned (Dec 30-Jan 1) | Human speakers (`70` clips) | `Ved-iitm/marwari-farmer-voice-eval-100` | Completes 100-clip multi-speaker Gold benchmark |
 | **Phase P4 (Eval)** | Planned (Jan 2-4) | MI300X PyTorch + vLLM 72B | Eval tables + calibrated judge scores | 3-layer eval on Gold-100 + `Qwen2.5-72B` judge calibrated with Cohen's $\kappa$ |
@@ -121,7 +121,7 @@ flowchart LR
 ### Honest Limitations & Open Risks (Do Not Hide These)
 1. **VAANI speaker disjointness is NOT formally verified (`speaker_disjoint_verified=false`):** `ARTPARK-IISc/Vaani-transcription-part` omits explicit `speakerID` on most clips (5,452 train, 1,414 val, 1,532 test unresolved), though `audio_basename_overlap=0`, `audio_hash_overlap=0`, and `parsed_speaker_overlap=0`. Full verification requires matching against gated `ARTPARK-IISc/Vaani`.
 2. **Synthetic noisy CER (`6.36%`) is cleaner than real Whisper Marwari CER (`20.51%`):** Gate 8 rejects entity-destroying and numeral-mutating corruptions so tool-call labels remain truthful during SFT. That means real Whisper transcripts on Gold-100 in Phase P4 are the only valid proof of real-world ASR robustness.
-3. **SLM gains are still unmeasured:** Phase P3a (Clean-SFT vs Noisy-SFT), Phase P3b (GRPO/DPO), and Phase P4 (Gold-100 eval) have not run on MI300X yet.
+3. **SLM end-to-end Gold-100 & RL gains are still unmeasured:** Phase P3a verified teacher-forced val CE/BPB gains and a 6-intent + 1-clip live autoregressive smoke, but Phase P3b (GRPO/DPO) and full Phase P4 (100-clip Gold eval + `Qwen2.5-72B` judge) have not run yet.
 
 ---
 
