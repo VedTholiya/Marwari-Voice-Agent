@@ -47,7 +47,7 @@ flowchart LR
 | **Gold Batch #1** | DONE (Dec 25) | Local recorder UI (`30/30` clips) | `Ved-iitm/marwari-farmer-voice-eval-100` | `30/30` 16 kHz mono WAVs (`spk_01`: 15, `spk_02`: 15, `0` QC warnings), sealed for P4 |
 | **Phase P2 (Data)** | DONE (Dec 25) | MI300X vLLM (`21m 14s`, ~\$0.85) | `Ved-iitm/marwari-farmer-sft-5k` | Exact `4,500 / 500 / 500` paired rows (`65.37%` acceptance, `0` foreign script, `0` Gold leakage, `mean_noisy_vs_clean_cer=6.36%`) |
 | **Phase P3a (SFT)** | **NEXT (Dec 26)** | MI300X PyTorch (est. 30 to 40 min) | `Ved-iitm/gemma-3-4b-marwari-{clean,noisy}-sft` | Matched Clean-SFT vs Noisy-ASR-SFT evaluated on both `val_clean` and `val_noisy` |
-| **Live Voice MVP** | Planned (Dec 26-27) | Local / Gradio | `src/demo/` | End-to-end voice demo: Mic -> Whisper -> Gemma-3-4B -> `tools_mock.py` -> TTS |
+| **Live Voice MVP** | Code built & CPU-tested (Dec 26) | Local / Gradio 6.33 | `src/demo/` | End-to-end two-step pipeline + Gradio UI (`--mock` verified; live adapter run pending P3a) |
 | **Phase P3b (RL)** | Planned (Dec 27-28) | MI300X PyTorch | `Ved-iitm/gemma-3-4b-marwari-noisy-grpo` | 4 deterministic Python rewards (`schema`, `slots`, `grounded`, `voice_style`); GRPO with verifier-scored DPO fallback |
 | **Gold Batch #2** | Planned (Dec 30-Jan 1) | Human speakers (`70` clips) | `Ved-iitm/marwari-farmer-voice-eval-100` | Completes 100-clip multi-speaker Gold benchmark |
 | **Phase P4 (Eval)** | Planned (Jan 2-4) | MI300X PyTorch + vLLM 72B | Eval tables + calibrated judge scores | 3-layer eval on Gold-100 + `Qwen2.5-72B` judge calibrated with Cohen's $\kappa$ |
@@ -135,8 +135,9 @@ flowchart LR
 | **Gold Recording** | [src/data/gold_recorder.py](../src/data/gold_recorder.py), [src/data/gold_recorder_app.py](../src/data/gold_recorder_app.py), [scripts/record_gold_clips.sh](../scripts/record_gold_clips.sh) | Stratified 100-prompt phone recording studio, QC validation, private HF parquet upload |
 | **Phase P2 (Tools & Synth)** | [src/evals/tools_mock.py](../src/evals/tools_mock.py), [src/data/synth_farmer.py](../src/data/synth_farmer.py), [scripts/run_p2_synth.sh](../scripts/run_p2_synth.sh) | Deterministic Rajasthan agri tools, strict schema & adversarial grounding checks, 8-gate vLLM paired dataset generator |
 | **Phase P3a (SFT)** | [src/slm/sft_gemma.py](../src/slm/sft_gemma.py), [scripts/run_p3a_sft.sh](../scripts/run_p3a_sft.sh) | Two-step `-100` masked BF16 LoRA trainer, `val_content_bpb`, paired Clean-SFT vs Noisy-SFT runner with parity check |
-| **Tests** | `tests/test_*.py` (`101` tests) | Offline CPU verification of VAANI splits, Whisper, recorder, tools, P2 gates, SFT masking, sync state |
-| **Not Built Yet** | `src/demo/`, `src/slm/rewards.py`, `src/slm/grpo_gemma.py`, `src/evals/run_eval_suite.py` | Live voice MVP, Phase P3b GRPO/DPO, Phase P4 3-layer eval + 72B judge |
+| **Live Voice MVP** | [src/demo/agent_pipeline.py](../src/demo/agent_pipeline.py), [src/demo/app.py](../src/demo/app.py) | End-to-end Whisper -> Gemma-3-4B -> `tools_mock.py` -> edge-tts pipeline + Gradio 6.x UI (`--mock` & live HF modes) |
+| **Tests** | `tests/test_*.py` (`108` tests) | Offline CPU verification of VAANI splits, Whisper, recorder, tools, P2 gates, SFT masking, demo pipeline, sync state |
+| **Not Built Yet** | `src/slm/rewards.py`, `src/slm/grpo_gemma.py`, `src/evals/run_eval_suite.py` | Phase P3b GRPO/DPO, Phase P4 3-layer eval + 72B judge |
 
 ---
 

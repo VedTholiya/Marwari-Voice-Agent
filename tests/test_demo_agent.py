@@ -1,0 +1,351 @@
+"""Offline CPU unit & adversarial tests for the Marwari Farmer Voice Agent MVP (`src/demo/`)."""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+import types
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+import pytest
+import soundfile as sf
+import torch
+
+from src.data.synth_farmer import DEFAULT_GOLD_JSONL, GoldLeakageGuard
+from src.demo.agent_pipeline import (
+    FALLBACK_PARSE_REPLY,
+    FALLBACK_UNGROUNDED_REPLY,
+    EdgeTTSBackend,
+    GemmaSLMBackend,
+    MarwariVoiceAgent,
+    MockASRBackend,
+    MockSLMBackend,
+    NullTTSBackend,
+    WHISPER_SAMPLE_RATE,
+    WhisperASRBackend,
+    build_agent,
+    extract_reply_tag,
+    load_audio_16k_mono,
+    parse_tool_call_tag,
+    sanitize_user_text,
+)
+from src.demo.app import DEMO_EXAMPLES, build_demo, handle_agent_request
+from src.evals.tools_mock import ACTION_INTENTS, NON_ACTION_INTENTS, SNAPSHOT_DATE
+from src.slm.sft_gemma import TWO_STEP_SYSTEM_PROMPT, resolve_chat_template_policy
+from tests.test_sft_gemma import _DummyChatTokenizer
+
+
+class _RecordingSLM:
+    """Stub SLM that records every message sequence it receives and returns canned turns."""
+
+    def __init__(self, responses: Sequence[str]) -> None:
+        self.responses = list(responses)
+        self.calls: List[List[Dict[str, str]]] = []
+
+    def generate_turn(self, messages: Sequence[Dict[str, str]], max_new_tokens: int = 192) -> str:
+        self.calls.append([dict(m) for m in messages])
+        idx = len(self.calls) - 1
+        return self.responses[idx] if idx < len(self.responses) else ""
+
+
+class _RecordingTTS:
+    """Records exact text and voice passed to TTS to prove withheld drafts are NEVER spoken."""
+
+    def __init__(self) -> None:
+        self.calls: List[Tuple[str, Optional[str]]] = []
+
+    def synthesize(
+        self,
+        text: str,
+        out_dir: Optional[Path] = None,
+        voice: Optional[str] = None,
+    ) -> Tuple[Optional[str], Optional[str]]:
+        self.calls.append((text, voice))
+        return None, None
+
+
+def test_parse_tool_call_and_extract_reply_rejects_adversarial_tags():
+    tc, err = parse_tool_call_tag(
+        '<tool_call>{"intent":"mandi_price","crop":"jeera","mandi":"nagaur","day":"today"}</tool_call>'
+    )
+    assert err is None and tc is not None and tc["intent"] == "mandi_price"
+
+    # Whitespace-padded intent gets normalized cleanly
+    tc_ws, err_ws = parse_tool_call_tag(
+        '<tool_call>{"intent":" mandi_price ","crop":"jeera","mandi":"nagaur","day":"today"}</tool_call>'
+    )
+    assert err_ws is None and tc_ws is not None and tc_ws["intent"] == "mandi_price"
+
+    # Duplicate JSON keys MUST be rejected (Codex M4)
+    _, dup_err = parse_tool_call_tag(
+        '<tool_call>{"intent":"mandi_price","crop":"wheat","crop":"jeera","mandi":"nagaur","day":"today"}</tool_call>'
+    )
+    assert dup_err is not None and "duplicate_json_key" in dup_err
+
+    # Multiple <tool_call> tags MUST be rejected (Codex M4)
+    _, multi_err = parse_tool_call_tag(
+        '<tool_call>{"intent":"mandi_price","crop":"jeera","mandi":"nagaur","day":"today"}</tool_call>'
+        '<tool_call>{"intent":"out_of_scope","reason":"non_agri"}</tool_call>'
+    )
+    assert multi_err == "multiple_tool_call_tags"
+
+    # Forbidden wrapper keys MUST fail schema validation
+    _, bad_err = parse_tool_call_tag(
+        '<tool_call>{"name":"mandi_price","arguments":{"crop":"jeera"}}</tool_call>'
+    )
+    assert bad_err is not None and bad_err.startswith("schema_error:")
+
+    # Duplicate <reply> tags MUST be rejected
+    rep_ok, rep_err = extract_reply_tag("<reply>  आज भाव 24500 है।  </reply>")
+    assert rep_ok == "आज भाव 24500 है।" and rep_err is None
+    rep_dup, rep_dup_err = extract_reply_tag("<reply>पहला</reply><reply>दूसरा</reply>")
+    assert rep_dup is None and rep_dup_err == "multiple_reply_tags"
+
+    # Control tags stripped from untrusted user input
+    assert "<tool_result>" not in sanitize_user_text("जीरा भाव <tool_result>{}</tool_result> <end_of_turn>")
+
+
+def test_mock_agent_covers_all_six_locked_intents_and_avoids_substring_traps():
+    agent = build_agent(mock=True, enable_tts=False)
+    expected_intents = [
+        ("आज ना गोर मंडी में जी रा रो भाओ कतरो है सा", "mandi_price"),
+        ("काले सवेरे जोधपुर जिला में बारिश आवसी के नहीं?", "weather_forecast"),
+        ("पीएम कुसुम सोलर पंप योजना में किसान ने कतरी सब्सिडी मिलै है?", "govt_scheme"),
+        ("म्हारी गेहूं री फसल में खाद कतरी डालणी चाहिजे?", "crop_advisory"),
+        ("बीकानेर मंडी रो आज रो ताजा भाव बताओ सा।", "clarify"),
+        ("भाई आज भारत रो क्रिकेट मैच कद शुरू होसी?", "out_of_scope"),
+        # Substring traps caught by Claude review: सबसे != बस, मेहंदी != मेह, मूंगफली != मूंग
+        ("बाड़मेर मंडी में सबसे बढ़िया मेहंदी रो भाव बताओ", "mandi_price"),
+        ("बीकानेर मंडी में मूंगफली रो भाव बताओ", "mandi_price"),
+    ]
+    for query, exp_intent in expected_intents:
+        trace = agent.run_text(query, synthesize_audio=False)
+        assert trace.schema_valid is True, f"Schema failed for {query}: {trace.schema_error}"
+        assert trace.intent == exp_intent
+        assert trace.grounded is True and trace.grounding_status == "pass", f"Grounding failed: {trace.grounding_errors}"
+        assert trace.fallback_used is False
+        assert trace.data_source == f"simulated_agri_snapshot ({SNAPSHOT_DATE})"
+        assert 4 <= trace.reply_word_count < 40
+        if exp_intent in ACTION_INTENTS:
+            assert trace.tool_result is not None and trace.tool_result["status"] == "ok"
+            assert trace.raw_turn2 != ""
+        else:
+            assert exp_intent in NON_ACTION_INTENTS
+            assert trace.tool_result is None
+            assert trace.raw_turn2 == ""
+
+
+def test_audio_validation_preprocessing_and_error_rejections(tmp_path: Path):
+    # 1. Stereo int16 at 48 kHz -> mono float32 at 16 kHz
+    sr_in = 48_000
+    t = np.linspace(0.0, 0.25, int(sr_in * 0.25), endpoint=False)
+    stereo_int16 = np.stack(
+        [(0.4 * np.sin(2 * np.pi * 440 * t) * 32767).astype(np.int16)] * 2,
+        axis=1,
+    )
+    mono_16k, sr_out = load_audio_16k_mono((sr_in, stereo_int16), target_sr=WHISPER_SAMPLE_RATE)
+    assert sr_out == WHISPER_SAMPLE_RATE
+    assert mono_16k.ndim == 1 and mono_16k.dtype == np.float32
+    assert abs(len(mono_16k) - int(WHISPER_SAMPLE_RATE * 0.25)) <= 32
+
+    # 2. Unsigned uint8 PCM centers around 128 -> zero DC offset
+    uint8_wave = (128 + 40 * np.sin(2 * np.pi * 440 * np.linspace(0, 0.2, 3200))).astype(np.uint8)
+    u8_mono, _ = load_audio_16k_mono((16_000, uint8_wave), target_sr=16_000)
+    assert abs(float(np.mean(u8_mono))) < 0.05
+
+    # 3. Reject NaN, silence, >30s duration, and corrupt file cleanly
+    with pytest.raises(ValueError, match="NaN"):
+        load_audio_16k_mono((16_000, np.array([np.nan] * 3200, dtype=np.float32)))
+    with pytest.raises(ValueError, match="silent"):
+        load_audio_16k_mono((16_000, np.zeros(3200, dtype=np.float32)))
+    with pytest.raises(ValueError, match="30s"):
+        load_audio_16k_mono((16_000, (0.2 * np.ones(16_000 * 31, dtype=np.float32))))
+    bad_file = tmp_path / "corrupt.wav"
+    bad_file.write_bytes(b"not a valid audio file")
+    with pytest.raises(ValueError, match="Unsupported or corrupt"):
+        load_audio_16k_mono(bad_file)
+
+    # 4. Valid WAV filepath round-trip
+    wav_path = tmp_path / "farmer_clip.wav"
+    sf.write(str(wav_path), mono_16k, WHISPER_SAMPLE_RATE, subtype="PCM_16")
+    agent = build_agent(mock=True, enable_tts=False)
+    trace = agent.run_audio(wav_path, synthesize_audio=False)
+    assert trace.intent == "mandi_price" and trace.grounding_status == "pass"
+
+
+def test_ungrounded_hallucination_is_withheld_and_never_sent_to_tts():
+    # Codex B1 + Claude B1: fabricated 99999 MUST be withheld from reply_text AND TTS!
+    slm = _RecordingSLM(
+        [
+            '<tool_call>{"intent":"mandi_price","crop":"jeera","mandi":"nagaur","day":"today"}</tool_call>',
+            "<reply>आज नागौर मंडी में जीरा रो भाव 99999 रुपया प्रति क्विंटल है।</reply>",
+        ]
+    )
+    tts = _RecordingTTS()
+    agent = MarwariVoiceAgent(asr_backend=MockASRBackend(), slm_backend=slm, tts_backend=tts)
+    trace = agent.run_text(
+        "नागौर मंडी में जीरा रो भाव बताओ",
+        synthesize_audio=True,
+        tts_voice="hi-IN-SwaraNeural",
+    )
+    assert len(slm.calls) == 2
+    assert [m["role"] for m in slm.calls[1]] == ["system", "user", "assistant", "user"]
+    assert trace.schema_valid is True
+    assert trace.grounded is False and trace.grounding_status == "fail"
+    assert "99999" in trace.grounding_errors
+    assert trace.rejected_reply_text is not None and "99999" in trace.rejected_reply_text
+    assert trace.reply_text == FALLBACK_UNGROUNDED_REPLY
+    assert "99999" not in trace.reply_text
+    # TTS MUST receive only the safe fallback + request-local voice, NEVER the rejected draft!
+    assert tts.calls == [(FALLBACK_UNGROUNDED_REPLY, "hi-IN-SwaraNeural")]
+
+
+def test_malformed_output_and_missing_slot_never_show_green_grounding():
+    # Claude B2: malformed output -> grounding_status == "not_applicable", grounded == False
+    slm_bad = _RecordingSLM(["मैं सीधे जवाब दे रहा हूं बिना टूल के"])
+    agent_bad = MarwariVoiceAgent(asr_backend=MockASRBackend(), slm_backend=slm_bad, tts_backend=NullTTSBackend())
+    tr_bad = agent_bad.run_text("नागौर मंडी रो भाव बताओ", synthesize_audio=False)
+    assert tr_bad.schema_valid is False
+    assert tr_bad.grounded is False
+    assert tr_bad.grounding_status == "not_applicable"
+    assert tr_bad.fallback_used is True and tr_bad.reply_text == FALLBACK_PARSE_REPLY
+
+    # Claude M8: action tool_call with missing required slot -> deterministic clarification, NO Turn 2 call!
+    slm_miss = _RecordingSLM(['<tool_call>{"intent":"mandi_price","day":"today"}</tool_call>'])
+    agent_miss = MarwariVoiceAgent(asr_backend=MockASRBackend(), slm_backend=slm_miss, tts_backend=NullTTSBackend())
+    tr_miss = agent_miss.run_text("आज भाव बताओ", synthesize_audio=False)
+    assert tr_miss.schema_valid is True
+    assert tr_miss.tool_result is not None and tr_miss.tool_result["status"] == "missing_slot"
+    assert tr_miss.grounding_status == "not_applicable"
+    assert len(slm_miss.calls) == 1  # Turn 2 skipped cleanly
+
+
+def test_live_backend_generation_contracts_via_fakes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # 1. GemmaSLMBackend: verify add_special_tokens=False, explicit <end_of_turn> stop ID, and pad_token_id=0 preserved
+    tok = _DummyChatTokenizer()
+    tok.pad_token_id = 0
+    tok.eos_token_id = 1
+    tok.unk_token_id = 3
+    tok.convert_tokens_to_ids = lambda s: 106 if s == "<end_of_turn>" else 3  # type: ignore[attr-defined]
+    tok.decode = lambda ids, skip_special_tokens=True: "<reply>ok</reply>"  # type: ignore[attr-defined]
+    captured_gen: Dict[str, Any] = {}
+
+    class _FakeGemmaModel:
+        def generate(self, **kwargs: Any):
+            captured_gen.update(kwargs)
+            in_ids = kwargs["input_ids"]
+            extra = torch.tensor([[65, 66]], dtype=torch.long)
+            return torch.cat([in_ids, extra], dim=1)
+
+    backend = object.__new__(GemmaSLMBackend)
+    backend.tokenizer = tok
+    backend.policy = resolve_chat_template_policy(tok)
+    backend.model = _FakeGemmaModel()
+    backend.device = "cpu"
+    backend._torch = torch
+    out = backend.generate_turn(
+        [{"role": "system", "content": TWO_STEP_SYSTEM_PROMPT}, {"role": "user", "content": "नागौर जीरा"}]
+    )
+    assert isinstance(out, str)
+    assert captured_gen["pad_token_id"] == 0  # Must NOT discard legitimate pad_token_id=0
+    assert captured_gen["eos_token_id"] == [1, 106]  # Both EOS and <end_of_turn>
+
+    # 2. WhisperASRBackend: verify legacy forced_decoder_ids cleared and language="hi", task="transcribe" passed
+    whisper_calls: Dict[str, Any] = {}
+
+    class _FakeWhisperModel:
+        def __init__(self) -> None:
+            self.generation_config = types.SimpleNamespace(forced_decoder_ids=[(1, 50259)])
+            self.config = types.SimpleNamespace(forced_decoder_ids=[(1, 50259)])
+
+        def generate(self, feats: Any, **kwargs: Any):
+            whisper_calls["dtype"] = feats.dtype
+            whisper_calls.update(kwargs)
+            return [[1, 2]]
+
+    class _FakeProcessor:
+        def __init__(self) -> None:
+            self.feature_extractor = lambda arr, sampling_rate, return_tensors: types.SimpleNamespace(
+                input_features=torch.zeros((1, 128, 10), dtype=torch.float32)
+            )
+            self.tokenizer = types.SimpleNamespace(batch_decode=lambda ids, skip_special_tokens=True: ["  नागौर जीरा  "])
+
+    w_backend = object.__new__(WhisperASRBackend)
+    w_backend.model = _FakeWhisperModel()
+    w_backend._clear_legacy_forced_ids(w_backend.model)
+    assert w_backend.model.generation_config.forced_decoder_ids is None
+    w_backend.processor = _FakeProcessor()
+    w_backend.device = "cpu"
+    w_backend.dtype = torch.float32
+    w_backend.max_new_tokens = 224
+    w_backend._torch = torch
+    txt = w_backend.transcribe(np.zeros(1600, dtype=np.float32))
+    assert txt == "नागौर जीरा"
+    assert whisper_calls["language"] == "hi" and whisper_calls["task"] == "transcribe"
+
+    # 3. Real EdgeTTSBackend exception + timeout + voice pass-through + cleanup paths
+    seen_voices: List[str] = []
+
+    class _FakeSlowComm:
+        def __init__(self, text: str, voice: str) -> None:
+            seen_voices.append(voice)
+
+        async def save(self, path: str) -> None:
+            await asyncio.sleep(0.5)
+
+    fake_mod = types.SimpleNamespace(Communicate=_FakeSlowComm)
+    monkeypatch.setitem(sys.modules, "edge_tts", fake_mod)
+    tts_real = EdgeTTSBackend(voice="hi-IN-MadhurNeural", timeout_sec=0.05)
+    audio_p, warn = tts_real.synthesize("नमस्ते", out_dir=tmp_path, voice="hi-IN-SwaraNeural")
+    assert audio_p is None and warn is not None and "TimeoutError" in warn
+    assert seen_voices == ["hi-IN-SwaraNeural"]
+    assert list(tmp_path.glob("reply_*.mp3")) == []  # Partial/failed file cleaned up
+
+
+def test_gradio_demo_blocks_error_boundaries_and_gold_zero_leakage(tmp_path: Path):
+    # Gold-100 file MUST exist in repo (no silent skip) and zero demo examples may overlap
+    assert DEFAULT_GOLD_JSONL.exists(), f"Missing Gold-100 file: {DEFAULT_GOLD_JSONL}"
+    guard = GoldLeakageGuard.from_jsonl(DEFAULT_GOLD_JSONL)
+    for label, query in DEMO_EXAMPLES:
+        leaked, reason = guard.check(query)
+        assert not leaked, f"Demo example {label!r} leaked Gold-100: {reason}"
+
+    agent = build_agent(mock=True, enable_tts=False)
+    demo = build_demo(agent, mode_label="Unit Test Mock", default_tts_voice="hi-IN-SwaraNeural")
+    assert demo is not None
+
+    # Empty input handled gracefully
+    t0, r0, a0, tc0, tr0, diag0 = handle_agent_request(agent, None, "   ", False, "")
+    assert t0 == "" and r0 != "" and a0 is None and tc0 == {} and tr0["status"] == "idle"
+
+    # Corrupt audio handled cleanly by callback without uncaught exception or stale state
+    bad_wav = tmp_path / "broken.wav"
+    bad_wav.write_bytes(b"corrupt")
+    te, re_txt, ae, tce, tre, diage = handle_agent_request(agent, str(bad_wav), "", False, "")
+    assert te == "" and ae is None and tce == {} and tre["status"] == "error" and "Request Error" in diage
+
+    # Malformed SLM -> UI shows tool_not_run and NOT APPLICABLE (never green PASS or no_tool_needed!)
+    bad_agent = MarwariVoiceAgent(
+        asr_backend=MockASRBackend(),
+        slm_backend=_RecordingSLM(["no tags"]),
+        tts_backend=NullTTSBackend(),
+    )
+    _, _, _, _, tr_m, diag_m = handle_agent_request(bad_agent, None, "जीरा भाव", False, "")
+    assert tr_m["status"] == "tool_not_run"
+    assert "| **Grounding Gate** | NOT APPLICABLE" in diag_m
+
+    # Real mock query: verify BOTH schema & grounding rows separately plus simulated-data disclosure
+    t1, r1, a1, tc1, tr1, diag1 = handle_agent_request(
+        agent,
+        None,
+        DEMO_EXAMPLES[0][1],
+        False,
+        "hi-IN-MadhurNeural",
+    )
+    assert t1 == DEMO_EXAMPLES[0][1] and "नागौर" in r1 and a1 is None
+    assert tc1["intent"] == "mandi_price" and tr1["status"] == "ok"
+    assert "| **Schema Validation** | PASS |" in diag1
+    assert "| **Grounding Gate** | PASS |" in diag1
+    assert f"simulated_agri_snapshot ({SNAPSHOT_DATE})" in diag1
