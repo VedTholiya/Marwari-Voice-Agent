@@ -337,19 +337,27 @@ def test_gradio_demo_blocks_error_boundaries_and_gold_zero_leakage(tmp_path: Pat
     assert tr_m["status"] == "tool_not_run"
     assert "| **Grounding Gate** | NOT APPLICABLE" in diag_m
 
-    # Real mock query: verify BOTH schema & grounding rows separately plus simulated-data disclosure
+    # Real mock query: verify BOTH schema & grounding rows separately plus simulated-data disclosure AND JSONL trace logging
+    trace_log = tmp_path / "demo_traces.jsonl"
     t1, r1, a1, tc1, tr1, diag1 = handle_agent_request(
         agent,
         None,
         DEMO_EXAMPLES[0][1],
         False,
         "hi-IN-MadhurNeural",
+        trace_log_path=trace_log,
+        mode_label="Unit Test Mock",
     )
     assert t1 == DEMO_EXAMPLES[0][1] and "नागौर" in r1 and a1 is None
     assert tc1["intent"] == "mandi_price" and tr1["status"] == "ok"
     assert "| **Schema Validation** | PASS |" in diag1
     assert "| **Grounding Gate** | PASS |" in diag1
     assert f"simulated_agri_snapshot ({SNAPSHOT_DATE})" in diag1
+    assert trace_log.exists()
+    logged = [json.loads(line) for line in trace_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(logged) == 1
+    assert logged[0]["intent"] == "mandi_price" and logged[0]["grounding_status"] == "pass"
+    assert logged[0]["input_kind"] == "text" and "tts_audio_path" not in logged[0]
 
 
 def test_gemma_4bit_guards_and_colab_notebook_validity(monkeypatch: pytest.MonkeyPatch):

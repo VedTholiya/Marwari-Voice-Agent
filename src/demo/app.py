@@ -24,7 +24,11 @@ Usage:
 from __future__ import annotations
 
 import argparse
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+import json
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import gradio as gr
 
@@ -85,12 +89,40 @@ def format_diagnostics_md(trace: AgentTurnTrace) -> str:
     return "\n".join(rows)
 
 
+_TRACE_LOG_LOCK = threading.Lock()
+
+
+def append_trace_jsonl(
+    log_path: Union[str, Path],
+    trace: AgentTurnTrace,
+    mode_label: str = "",
+    input_kind: str = "text",
+) -> None:
+    """Append one compact text-only trace record (never raw audio) to a local JSONL file."""
+    path = Path(log_path)
+    record = {
+        "ts_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "mode": mode_label,
+        "input_kind": input_kind,
+        **trace.to_dict(),
+    }
+    # Never persist transient temp TTS file paths in long-lived logs
+    record.pop("tts_audio_path", None)
+    line = json.dumps(record, ensure_ascii=False) + "\n"
+    with _TRACE_LOG_LOCK:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(line)
+
+
 def handle_agent_request(
     agent: MarwariVoiceAgent,
     audio_path: Optional[str],
     text_input: str,
     enable_tts: bool,
     tts_voice: str,
+    trace_log_path: Optional[Union[str, Path]] = None,
+    mode_label: str = "",
 ) -> Tuple[str, str, Optional[str], Dict[str, Any], Dict[str, Any], str]:
     """
     Request-isolated Gradio callback returning:
@@ -99,6 +131,7 @@ def handle_agent_request(
     """
     cleaned_text = (text_input or "").strip()
     voice_arg = (tts_voice or "").strip() or None
+    input_kind = "audio" if audio_path else "text"
 
     try:
         if audio_path:
@@ -132,6 +165,12 @@ def handle_agent_request(
             f"**Request Error:** `{type(exc).__name__}: {exc}`",
         )
 
+    if trace_log_path:
+        try:
+            append_trace_jsonl(trace_log_path, trace, mode_label=mode_label, input_kind=input_kind)
+        except (OSError, ValueError, TypeError):
+            pass
+
     if trace.tool_result is not None:
         tool_result_display = trace.tool_result
     elif not trace.schema_valid:
@@ -153,6 +192,7 @@ def build_demo(
     agent: MarwariVoiceAgent,
     mode_label: str = "Mock Offline CPU Preview",
     default_tts_voice: str = DEFAULT_TTS_VOICE,
+    trace_log_path: Optional[Union[str, Path]] = None,
 ) -> gr.Blocks:
     """Construct Gradio 6.x Blocks interface with auto cache cleanup and simulated-data disclosure."""
     voice_choices = list(TTS_VOICE_CHOICES)
@@ -160,9 +200,10 @@ def build_demo(
         voice_choices.append((default_tts_voice, default_tts_voice))
 
     with gr.Blocks(title="Marwari Farmer Voice Agent", delete_cache=(1800, 1800)) as demo:
+        log_banner = f" | **Session Log:** Text traces saved locally (`{Path(trace_log_path).name}`, no audio)" if trace_log_path else ""
         gr.Markdown(
             f"# Marwari Farmer Voice Agent (MVP)\n"
-            f"**Mode:** `{mode_label}` | **Agri Data:** Simulated Rajasthan snapshot (`{SNAPSHOT_DATE}`, **not live mandi/IMD APIs**)\n\n"
+            f"**Mode:** `{mode_label}` | **Agri Data:** Simulated Rajasthan snapshot (`{SNAPSHOT_DATE}`, **not live mandi/IMD APIs**){log_banner}\n\n"
             f"**Pipeline:** `Whisper-v3-turbo -> Gemma-3-4B Turn 1 <tool_call> -> Simulated Agri Tool -> Turn 2 <reply> -> Enforced Grounding Gate -> Opt-in TTS`"
         )
 
@@ -215,7 +256,15 @@ def build_demo(
                         tool_result_out = gr.JSON(label="Simulated Tool: <tool_result>")
 
         def _on_submit(audio_path: Optional[str], text: str, use_tts: bool, voice: str):
-            return handle_agent_request(agent, audio_path, text, use_tts, voice)
+            return handle_agent_request(
+                agent,
+                audio_path,
+                text,
+                use_tts,
+                voice,
+                trace_log_path=trace_log_path,
+                mode_label=mode_label,
+            )
 
         def _on_clear():
             return None, "", "", "", None, {}, {}, ""
@@ -264,6 +313,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         action="store_true",
         help="Opt-in temporary public gradio.live link (OFF by default; Colab inline iframe works without share).",
     )
+    p.add_argument(
+        "--log-jsonl",
+        type=str,
+        default=None,
+        help="Optional local JSONL path (e.g., outputs/demo_traces.jsonl) to record completed text traces (no audio saved; OFF by default).",
+    )
     p.add_argument("--host", type=str, default="127.0.0.1")
     p.add_argument("--port", type=int, default=7860)
     return p.parse_args(argv)
@@ -288,7 +343,12 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         if args.mock
         else f"Live models (Whisper={args.whisper_model}, SLM={args.adapter or args.base_model}{quant_tag}) | Simulated agricultural data"
     )
-    demo = build_demo(agent, mode_label=mode_label, default_tts_voice=args.tts_voice)
+    demo = build_demo(
+        agent,
+        mode_label=mode_label,
+        default_tts_voice=args.tts_voice,
+        trace_log_path=args.log_jsonl,
+    )
     demo.launch(server_name=args.host, server_port=args.port, share=bool(args.share))
 
 
