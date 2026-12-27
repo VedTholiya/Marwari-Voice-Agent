@@ -1208,7 +1208,11 @@ def _check_mandi_semantics(reply_norm: str, tool_result: Dict[str, Any]) -> List
     return errors
 
 
-def _check_weather_semantics(reply_norm: str, tool_result: Dict[str, Any]) -> List[str]:
+def _check_weather_semantics(
+    reply_norm: str,
+    tool_result: Dict[str, Any],
+    extra_allowed_nums: Optional[Set[str]] = None,
+) -> List[str]:
     errors: List[str] = []
     entries = tool_result.get("forecasts") or [tool_result]
 
@@ -1242,10 +1246,11 @@ def _check_weather_semantics(reply_norm: str, tool_result: Dict[str, Any]) -> Li
             rain_pcts.add(_canonicalize_num_str(str(d["rain_prob_pct"])))
 
     # Temperature numbers paired with "डिग्री" (do NOT parse dash in ranges like "9-24 डिग्री" as -24!)
+    extra_t = extra_allowed_nums or set()
     for m in re.finditer(r"(?:(?:^|[\s(\[=:{])(-\d+(?:\.\d+)?)|(\d+(?:\.\d+)?))\s*डिग्री", reply_norm):
         raw_num = m.group(1) or m.group(2)
         num_s = _canonicalize_num_str(raw_num)
-        if num_s not in temps:
+        if num_s not in temps and num_s not in extra_t:
             errors.append(f"weather_temp_mismatch:{num_s}")
 
     # Min / max temperature binding (catches swapped "न्यूनतम 24 डिग्री अर अधिकतम 9 डिग्री")
@@ -1418,6 +1423,7 @@ def verify_reply_grounded(
     reply_text: str,
     tool_result: Optional[Dict[str, Any]],
     user_text: str = "",
+    extra_allowed_nums: Optional[Sequence[str]] = None,
 ) -> Tuple[bool, List[str]]:
     """
     Adversarial-hardened deterministic grounding verifier (`r_grounded` core check).
@@ -1468,6 +1474,12 @@ def verify_reply_grounded(
     # 3. Handle status == "ok": collect strictly factual numbers from tool_result
     include_arrival = any(w in reply_str for w in ("आवक", "arrival"))
     allowed_nums = _collect_factual_numbers(tool_result, include_arrival=include_arrival)
+    extra_canon: Set[str] = set()
+    if extra_allowed_nums:
+        for num in extra_allowed_nums:
+            cn = _canonicalize_num_str(str(num))
+            allowed_nums.add(cn)
+            extra_canon.add(cn)
 
     # Resolve "<num> लाख" strictly against monetary *_lakh / *_inr fields, and mask resolved spans
     # before running the unscaled membership check (fixes both KCC "7 लाख" false accept and Gopal "1 लाख" false reject!)
@@ -1504,7 +1516,7 @@ def verify_reply_grounded(
     if intent == "mandi_price":
         errors.extend(_check_mandi_semantics(reply_norm, tool_result))
     elif intent == "weather_forecast":
-        errors.extend(_check_weather_semantics(reply_norm, tool_result))
+        errors.extend(_check_weather_semantics(reply_norm, tool_result, extra_allowed_nums=extra_canon))
     elif intent == "govt_scheme":
         errors.extend(_check_scheme_semantics(reply_norm, tool_result))
     elif intent == "crop_advisory":

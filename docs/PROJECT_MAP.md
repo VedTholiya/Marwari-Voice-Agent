@@ -1,6 +1,6 @@
 # Marwari Voice Agent: Living Architecture, Evidence & Learning Map
 
-> **Last updated:** 27 December 2026 (Phase P3b RL + 4-Arm Pre/Post Autoregressive Eval COMPLETED & locally SHA-256 verified! 100% of model training done!)
+> **Last updated:** 27 December 2026 (Phase P4 eval + 72B judge code dual-audited & 123/123 CPU-verified; waiting only on final 35 Gold clips!)
 > **Hard compute deadline:** **4 January 2027 EOD** (travel Jan 5/6; \$100 AMD MI300X credits expire Jan 7)
 > **MI300X budget spent:** about **\$4.45 / \$100** (about \$95.55 remaining for Phase P4 Gold-100 eval + 72B judge)
 > **Source of truth:** [STATUS.md](../STATUS.md) (live verified state), [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md) (research design), [docs/decisions.md](decisions.md) (locked choices)
@@ -49,8 +49,8 @@ flowchart LR
 | **Phase P3a (SFT)** | **DONE (Dec 26)** | MI300X PyTorch (`25m 15s`, ~\$1.20) | `Ved-iitm/gemma-3-4b-marwari-{clean,noisy}-sft` | Paired parity (`846` steps); Noisy-SFT cut `val_noisy` CE `-30.2%` (`0.2014 -> 0.1405`) and shrank Clean->Noisy gap `90.7%` (`+0.0713 -> +0.0066`) |
 | **Live Voice MVP** | **DONE & Live-Smoked (Dec 26)** | MI300X live smoke + Local Gradio 6.33 | `src/demo/` | `6/6` locked intents + 1 real VAANI audio clip passed on live `Whisper P1` + `Gemma-3-4B Noisy-SFT` (`schema=True`, `grounding=pass`, `2.4 to 3.9s` eager) |
 | **Phase P3b (RL)** | **DONE (Dec 27)** | MI300X PyTorch (`33m 45s`, ~\$1.25) | `Ved-iitm/gemma-3-4b-marwari-noisy-grpo@be5fdd7b9877` | Free-running val: Noisy-SFT beat Clean-SFT `+9.2` pts (`85.8% -> 95.0%`, novel `+10.9` pts, `96.7%` counterfactual); pilot (`10.94%` mixed < `20%`) triggered Verifier-DPO (`22` pairs, `12` steps, `KL=0.062`) -> doubled unseen greetings `40% -> 80%`, `val_clean` `99.2%`, novel `val_noisy` `94.6%` (`94.4%` overall) |
-| **Gold Batch #2** | Planned (Dec 30-Jan 1) | Human speakers (`70` clips) | `Ved-iitm/marwari-farmer-voice-eval-100` | Completes 100-clip multi-speaker Gold benchmark |
-| **Phase P4 (Eval)** | Planned (Jan 2-4) | MI300X PyTorch + vLLM 72B | Eval tables + calibrated judge scores | 3-layer eval on Gold-100 + `Qwen2.5-72B` judge calibrated with Cohen's $\kappa$ |
+| **Gold Batch #2** | In progress (`65/100` recorded) | Human speakers (`35` clips left) | `Ved-iitm/marwari-farmer-voice-eval-100` | Completes 100-clip multi-speaker Gold benchmark (target today, Dec 27) |
+| **Phase P4 (Eval)** | **Ready for MI300X (Dec 27)** | MI300X PyTorch (~20m) + vLLM 72B (~20m) | `Ved-iitm/marwari-voice-p4-eval-results` | Dual Codex+Claude audited (`123/123` pytest, `100/100` Gold oracle): Layer-1 ASR + Layer-2 4-arm + `Qwen2.5-72B` 6-shot ref & blinded judge + Cohen's $\kappa$ + Layer-3 merged/unmerged latency |
 
 ---
 

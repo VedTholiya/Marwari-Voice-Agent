@@ -53,15 +53,18 @@ from src.evals.tools_mock import (
 
 _MARKDOWN_RE = re.compile(r"[*_`#]|^\s*[-•]\s", re.MULTILINE)
 
-# Frozen core vs optional slots per intent (Codex strategy review: freeze equivalence before scoring!)
+# Frozen core vs optional slots per intent (recorded in docs/decisions.md before Gold-100 eval!)
 CORE_SLOTS_BY_INTENT: Dict[str, frozenset[str]] = {
-    "mandi_price": frozenset({"crop", "mandi", "day", "price_type", "quantity_qtl"}),
-    "weather_forecast": frozenset({"district", "day", "days", "event"}),
+    "mandi_price": frozenset({"crop", "mandi", "day", "period", "price_type", "quantity_qtl"}),
+    "weather_forecast": frozenset({"district", "day", "days"}),
     "govt_scheme": frozenset({"scheme", "query"}),
     "crop_advisory": frozenset({"crop", "issue"}),
     "clarify": frozenset({"missing", "crop", "mandi", "district", "scheme", "issue"}),
     "out_of_scope": frozenset({"reason"}),
 }
+
+# Explicit comparison/threshold slots whose numeric values may legitimately be echoed in replies (Claude B2)
+_THRESHOLD_SLOTS = frozenset({"threshold", "threshold_c", "threshold_kg", "amount", "amount_lakh", "land_ha", "hp", "crop_age_days"})
 
 # Essential entities that MUST match before full grounding/style credit is granted (Codex B5 / Claude B2)
 REQUIRED_KEY_ENTITIES_BY_INTENT: Dict[str, Tuple[str, ...]] = {
@@ -271,6 +274,15 @@ def normalize_tool_call_for_eval(
         elif intent == "weather_forecast" and "day" not in out and "days" not in out:
             out["day"] = "today"
 
+    # Frozen Gold-100 equivalence (Claude B2): PMFBY training uses `query="premium_rabi"/"premium_kharif"`,
+    # whereas Gold-100 splits `(season="rabi"|"kharif", query="premium")`.
+    if intent == "govt_scheme":
+        q_val = out.get("query")
+        s_val = str(tool_call.get("season") or "").strip().lower()
+        if q_val == "premium" and s_val in ("rabi", "kharif", "commercial"):
+            out["query"] = f"premium_{s_val}"
+            out.pop("season", None)
+
     return out
 
 
@@ -471,6 +483,7 @@ class RewardBreakdown:
     slot_f1: float
     slot_exact: bool
     grounded: bool
+    raw_factual_grounded: bool
     substantive_ok: bool
     voice_style_ok: bool
     task_success: bool
@@ -514,13 +527,14 @@ def score_rollout(
         and {pred_intent, gold_intent} == {"out_of_scope", "clarify"}
     )
 
-    # Extract reply from Turn 2 (action intents) or Turn 1 (non-action intents)
+    # Extract reply from Turn 2 (action intents, strictly rejecting trailing text/tags — Codex M7)
+    # or Turn 1 (non-action intents).
     reply_text: Optional[str] = None
     reply_err: Optional[str] = None
     if schema_valid and pred_intent in ACTION_INTENTS:
-        reply_text, reply_err = extract_reply_tag(raw_turn2)
+        reply_text, reply_err = extract_reply_tag(raw_turn2, require_only_reply=True)
     elif schema_valid and pred_intent in NON_ACTION_INTENTS:
-        reply_text, reply_err = extract_reply_tag(raw_turn1)
+        reply_text, reply_err = extract_reply_tag(raw_turn1, require_only_reply=False)
     else:
         reply_err = schema_err or "schema_invalid"
 
@@ -545,17 +559,26 @@ def score_rollout(
     r_slots = 0.35 * slot_f1 if intent_match else 0.0
 
     # 3. r_grounded (0.25): requires protocol_complete + intent_match + key_entities_match + substantive!
+    # Also export `raw_factual_grounded` independently so Judge `grounding_ok` compares apples-to-apples (Claude M1).
     grounded = False
+    raw_factual_grounded = False
     substantive_ok = False
     ground_errs: List[str] = []
     r_grounded = 0.0
     if protocol_complete and reply_text is not None:
         tool_res_for_check = actual_tool_result if pred_intent in ACTION_INTENTS else None
+        extra_thresh_nums: List[str] = []
+        for tk in _THRESHOLD_SLOTS:
+            tv = gold_tool_call.get(tk)
+            if isinstance(tv, (int, float)) and not isinstance(tv, bool):
+                extra_thresh_nums.append(str(int(tv)) if float(tv).is_integer() else str(tv))
         grounded_raw, g_errs = verify_reply_grounded(
             reply_text,
             tool_res_for_check,
             user_text=user_text,
+            extra_allowed_nums=extra_thresh_nums or None,
         )
+        raw_factual_grounded = bool(grounded_raw)
         ground_errs = list(g_errs)
         if intent_match and key_entities_match:
             substantive_ok, sub_err = _check_reply_substantive(
@@ -622,6 +645,7 @@ def score_rollout(
         slot_f1=slot_f1,
         slot_exact=slot_exact,
         grounded=grounded,
+        raw_factual_grounded=raw_factual_grounded,
         substantive_ok=substantive_ok,
         voice_style_ok=voice_style_ok,
         task_success=task_success,

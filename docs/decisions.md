@@ -25,4 +25,21 @@
 - Standardized cross-chat operational awareness via atomic gitignored event files (`scripts/sync_state.py` -> `.agent_sync/events/` and `.agent_sync/reviews/`) referenced from `AGENTS.md`, while keeping `STATUS.md` and tracked source files single-writer in the main chat.
 - Upgraded headless Claude red-team reviews to `claude -p --permission-mode plan --tools "Read,Glob,Grep" --no-session-persistence --strict-mcp-config` (matching `codex exec --sandbox read-only`) so both independent reviewers can run non-interactively after explicit user authorization without manual prompt pasting.
 
+## 27 December 2026
+
+- **Frozen Phase P4 Gold-100 Evaluation Protocol (locked strictly before any model evaluates Gold-100):**
+  - **Prespecified Primary Hypothesis:** `noisy_sft` vs `clean_sft` on `gold_p1_asr` `task_success_core` (paired 2,000-resample bootstrap 95% CI + exact two-sided McNemar test). All other arm/metric comparisons receive Holm-Bonferroni familywise adjustment; item-level CIs are explicitly reported as conditional on the recorded Gold speakers.
+  - **Frozen Core vs All-Slot Equivalence Rules (`src/slm/rewards.py`):**
+    1. `CORE_SLOTS_BY_INTENT["mandi_price"]` includes `period` (and suppresses default `day="today"` when `period` is present) so historical-comparison prompts like `gold_023` (`period="last_week"`) cannot falsely pass on a plain `day="today"` call.
+    2. `CORE_SLOTS_BY_INTENT["weather_forecast"]` evaluates `(district, day, days)` cleanly while keeping optional `event` inside `all_slots_normalized`, because all 900 P2 training weather rows carry `event` whereas 7/20 Gold weather prompts omit it.
+    3. For `govt_scheme` (`pmfby`), `(season="rabi"|"kharif"|"commercial", query="premium")` canonicalizes to `query="premium_rabi"|"premium_kharif"|"premium_commercial"` to match P2 training targets.
+    4. Explicit comparison/threshold slots in `gold_tool_call` (`threshold`, `threshold_c`, `threshold_kg`, `amount`, `amount_lakh`, `land_ha`, `hp`, `crop_age_days`) are passed to `verify_reply_grounded(..., extra_allowed_nums=...)` so factual threshold comparisons (e.g. `gold_018`, `gold_040`, `gold_047`) are not falsely flagged as hallucinations while tool-result semantics remain enforced.
+    5. Turn-2 action replies strictly reject extraneous text or tags outside the single `<reply>...</reply>` boundary (`require_only_reply=True`).
+  - **Cross-Family Judge & Calibration Integrity (`src/evals/judge_72b.py`):**
+    - `Qwen/Qwen2.5-72B-Instruct` evaluates ONLY the 4 whitelisted Gemma-3-4B arms (`zero_shot_base`, `clean_sft`, `noisy_sft`, `noisy_sft_rl`) using opaque cryptographic random case IDs (`private_key_map/` separated from human CSV). The 72B 6-shot full-schema run is labeled **`qwen72b_fewshot_ref`** (not an "upper bound").
+    - Judge `grounding_ok` is calibrated against raw factual grounding (`raw_factual_grounded`), separately from entity-gated `grounded_task_rate`.
+    - Cohen's $\kappa$ returns `None` when expected disagreement is zero (never fabricated `1.0`), uses Gold-ID cluster bootstrap when multiple arms share Gold IDs, and reports both overall and excluding `zero_shot_base`. Human calibration exports 1 arm per distinct Gold ID (`100` distinct Gold IDs, `25` per arm).
+  - **Fail-Closed Gold-100 Publication:** Production `runs/<RUN_ID>/` strictly requires all 100 canonical Gold IDs (`gold_001`..`gold_100`) decoded via SoundFile (`Audio(decode=False)`) and verified `private=True` HF dataset repo; partial previews are isolated under `previews/<RUN_ID>/`.
+
+
 

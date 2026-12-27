@@ -273,8 +273,15 @@ def parse_tool_call_tag(raw_text: str) -> Tuple[Optional[Dict[str, Any]], Option
     return obj, None
 
 
-def extract_reply_tag(raw_text: str) -> Tuple[Optional[str], Optional[str]]:
-    """Extract a SINGLE `<reply>...</reply>` cleanly (rejects duplicate tags or nested `<tool_call>`)."""
+def extract_reply_tag(
+    raw_text: str,
+    require_only_reply: bool = False,
+) -> Tuple[Optional[str], Optional[str]]:
+    """
+    Extract a SINGLE `<reply>...</reply>` cleanly (rejects duplicate tags or `<tool_result>`).
+    When `require_only_reply=True` (Turn 2 of action intents), also rejects ANY extraneous text
+    or `<tool_call>` tags outside the single `<reply>...</reply>` span (Codex M7).
+    """
     if not raw_text or not isinstance(raw_text, str):
         return None, "empty_reply_output"
     if "<tool_result>" in raw_text or "</tool_result>" in raw_text:
@@ -284,6 +291,10 @@ def extract_reply_tag(raw_text: str) -> Tuple[Optional[str], Optional[str]]:
         return None, "missing_reply_tag"
     if len(matches) > 1:
         return None, "multiple_reply_tags"
+    if require_only_reply:
+        outside = (raw_text[: matches[0].start()] + " " + raw_text[matches[0].end() :]).strip()
+        if outside:
+            return None, "unexpected_text_outside_reply_tag"
     cleaned = re.sub(r"\s+", " ", matches[0].group(1)).strip()
     if not cleaned:
         return None, "empty_reply_content"
