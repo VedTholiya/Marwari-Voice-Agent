@@ -30,11 +30,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
-import soundfile as sf
 import torch
 
 from src.asr.eval_asr import evaluate_asr
-from src.data.gold_recorder import TARGET_SAMPLE_RATE, resample_to_mono_16k
 from src.data.synth_farmer import DEFAULT_GOLD_JSONL, GoldLeakageGuard
 from src.demo.agent_pipeline import format_tool_call_tag, parse_tool_call_tag
 from src.evals.tools_mock import (
@@ -302,11 +300,48 @@ def build_head_to_head_comparisons(
 # ---- Gold-100 Normalization, TorchCodec-Free Audio Decode & Integrity Checks ----
 
 
+def rms_normalize_audio(
+    wav: np.ndarray,
+    target_dbfs: float = -18.0,
+    peak_limit: float = 0.95,
+) -> Tuple[np.ndarray, Dict[str, Any]]:
+    """
+    Deterministic peak-limited RMS gain normalization toward `target_dbfs` (capped at `peak_limit`).
+    Returns `(normalized_wav, stats_dict)` recording exact raw_dbfs, achieved_dbfs, gain_db, and peak_limited flag.
+    """
+    arr = np.asarray(wav, dtype=np.float32)
+    if arr.size == 0:
+        return arr, {"raw_rms_dbfs": None, "achieved_rms_dbfs": None, "gain_db": 0.0, "peak_limited": False}
+    rms = float(np.sqrt(np.mean(arr * arr)))
+    if rms < 1e-7:
+        return arr.copy(), {"raw_rms_dbfs": -140.0, "achieved_rms_dbfs": -140.0, "gain_db": 0.0, "peak_limited": False}
+    raw_dbfs = 20.0 * math.log10(rms)
+    target_rms = 10.0 ** (target_dbfs / 20.0)
+    gain = target_rms / rms
+    peak = float(np.max(np.abs(arr)))
+    peak_limited = False
+    if peak * gain > peak_limit:
+        gain = peak_limit / max(peak, 1e-9)
+        peak_limited = True
+    out = np.clip(arr * gain, -1.0, 1.0).astype(np.float32)
+    ach_rms = float(np.sqrt(np.mean(out * out)))
+    ach_dbfs = 20.0 * math.log10(max(ach_rms, 1e-12))
+    return out, {
+        "raw_rms_dbfs": round(raw_dbfs, 2),
+        "achieved_rms_dbfs": round(ach_dbfs, 2),
+        "gain_db": round(20.0 * math.log10(max(gain, 1e-12)), 2),
+        "peak_limited": peak_limited,
+    }
+
+
 def _decode_hf_audio_entry_soundfile(audio_obj: Any, clip_id: str) -> Tuple[np.ndarray, int]:
     """
     Decode an HF `Audio(decode=False)` dict (`{'bytes': ..., 'path': ...}`) or already-decoded dict
     strictly via SoundFile (zero TorchCodec dependency — fixes Codex B2 / Claude B1!).
     """
+    import soundfile as sf
+    from src.data.gold_recorder import TARGET_SAMPLE_RATE, resample_to_mono_16k
+
     if isinstance(audio_obj, dict):
         if audio_obj.get("bytes") is not None:
             arr, sr = sf.read(io.BytesIO(audio_obj["bytes"]), dtype="float32", always_2d=True)
@@ -384,7 +419,8 @@ def load_gold_dataset_with_audio(
     meta: Dict[str, Any] = {}
 
     if gold_local_jsonl:
-        from src.data.gold_recorder import resolve_existing_audio
+        import soundfile as sf
+        from src.data.gold_recorder import TARGET_SAMPLE_RATE, resample_to_mono_16k, resolve_existing_audio
 
         jsonl_p = Path(gold_local_jsonl)
         base_dir = jsonl_p.parent
@@ -1015,7 +1051,12 @@ def generate_markdown_report(summary: Dict[str, Any]) -> str:
         "| ASR Model | WER | CER | SFR | DEER | Truncated | Median Latency | Aggregate RTF |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
-    for asr_k, label in (("zeroshot_whisper", "Zero-shot Whisper-v3-turbo"), ("p1_whisper", "Phase P1 Fine-Tuned Whisper")):
+    for asr_k, label in (
+        ("zeroshot_whisper", "Zero-shot Whisper-v3-turbo (Raw)"),
+        ("p1_whisper", "Phase P1 Fine-Tuned Whisper (Raw)"),
+        ("zeroshot_whisper_rms18", "Zero-shot Whisper-v3-turbo (Peak-Limited -18 dBFS RMS)"),
+        ("p1_whisper_rms18", "Phase P1 Fine-Tuned Whisper (Peak-Limited -18 dBFS RMS)"),
+    ):
         if asr_k not in summary.get("layer1_asr", {}):
             continue
         ov = summary["layer1_asr"][asr_k]["overall"]
@@ -1160,31 +1201,58 @@ def run_p4_suite(args: argparse.Namespace) -> Dict[str, Any]:
     )
     print(f"[P4a] Loaded Gold dataset ({gold_meta['clip_count']} clips, complete={gold_meta['is_complete_gold_100']}); leakage_hits=0.")
 
-    # ---- Layer 1: ASR Evaluation (Zero-Shot Whisper vs Phase P1 Fine-Tuned Whisper) ----
-    print(f"[P4a][Layer 1] Transcribing {len(gold_items)} Gold clips with Zero-shot Whisper ({args.whisper_base})...")
+    # ---- Layer 1: ASR Evaluation (Raw AND Peak-Limited -18 dBFS RMS Ablation) ----
+    rms_pairs = [rms_normalize_audio(w, target_dbfs=-18.0, peak_limit=0.95) for w, _ in waveforms]
+    waveforms_rms18 = [(nw, sr) for (nw, _), (_, sr) in zip(rms_pairs, waveforms)]
+    rms_stats_list = [st for _, st in rms_pairs]
+
+    print(f"[P4a][Layer 1] Transcribing {len(gold_items)} Gold clips (Raw) with Zero-shot Whisper ({args.whisper_base})...")
     zs_hyps, zs_lat, durs, zs_trunc = transcribe_gold_with_whisper(args.whisper_base, waveforms, device, dtype_torch)
     zs_asr_eval = evaluate_asr_stratified(gold_items, zs_hyps, zs_lat, durs, zs_trunc)
     print(
-        f"  Zero-shot Whisper: WER={zs_asr_eval['overall']['wer']:.4f} | CER={zs_asr_eval['overall']['cer']:.4f} "
-        f"| SFR={zs_asr_eval['overall']['sfr']:.4f} | DEER={zs_asr_eval['overall'].get('entity_error_rate', 0.0):.4f} "
-        f"| trunc={zs_asr_eval['overall'].get('truncated_count', 0)}"
+        f"  Zero-shot Whisper (Raw)  : WER={zs_asr_eval['overall']['wer']:.4f} | CER={zs_asr_eval['overall']['cer']:.4f} "
+        f"| SFR={zs_asr_eval['overall']['sfr']:.4f} | DEER={zs_asr_eval['overall'].get('entity_error_rate', 0.0):.4f}"
     )
 
-    print(f"[P4a][Layer 1] Transcribing {len(gold_items)} Gold clips with Phase P1 Whisper ({args.whisper_p1})...")
+    zs_rms_hyps, zs_rms_lat, _, zs_rms_trunc = transcribe_gold_with_whisper(
+        args.whisper_base, waveforms_rms18, device, dtype_torch
+    )
+    zs_rms_asr_eval = evaluate_asr_stratified(gold_items, zs_rms_hyps, zs_rms_lat, durs, zs_rms_trunc)
+    print(
+        f"  Zero-shot Whisper (RMS18): WER={zs_rms_asr_eval['overall']['wer']:.4f} | CER={zs_rms_asr_eval['overall']['cer']:.4f} "
+        f"| DEER={zs_rms_asr_eval['overall'].get('entity_error_rate', 0.0):.4f}"
+    )
+
+    print(f"[P4a][Layer 1] Transcribing {len(gold_items)} Gold clips (Raw & RMS18) with Phase P1 Whisper ({args.whisper_p1})...")
     p1_hyps, p1_lat, _, p1_trunc = transcribe_gold_with_whisper(args.whisper_p1, waveforms, device, dtype_torch)
     p1_asr_eval = evaluate_asr_stratified(gold_items, p1_hyps, p1_lat, durs, p1_trunc)
     asr_paired_ci = paired_asr_bootstrap_ci(gold_items, zs_hyps, p1_hyps, seed=args.seed)
     print(
-        f"  Phase P1 Whisper : WER={p1_asr_eval['overall']['wer']:.4f} (delta={asr_paired_ci['wer_delta_p1_minus_zs']['delta']:+.4f}) "
+        f"  Phase P1 Whisper (Raw)   : WER={p1_asr_eval['overall']['wer']:.4f} (delta={asr_paired_ci['wer_delta_p1_minus_zs']['delta']:+.4f}) "
         f"| CER={p1_asr_eval['overall']['cer']:.4f} | DEER={p1_asr_eval['overall'].get('entity_error_rate', 0.0):.4f} "
         f"| median={p1_asr_eval['latency']['median_ms']}ms | RTF={p1_asr_eval['latency']['aggregate_rtf']}"
     )
 
+    p1_rms_hyps, p1_rms_lat, _, p1_rms_trunc = transcribe_gold_with_whisper(
+        args.whisper_p1, waveforms_rms18, device, dtype_torch
+    )
+    p1_rms_asr_eval = evaluate_asr_stratified(gold_items, p1_rms_hyps, p1_rms_lat, durs, p1_rms_trunc)
+    asr_rms_vs_raw_ci = paired_asr_bootstrap_ci(gold_items, p1_hyps, p1_rms_hyps, seed=args.seed)
+    asr_paired_rms_ci = paired_asr_bootstrap_ci(gold_items, zs_rms_hyps, p1_rms_hyps, seed=args.seed)
+    print(
+        f"  Phase P1 Whisper (RMS18) : WER={p1_rms_asr_eval['overall']['wer']:.4f} (vs raw={asr_rms_vs_raw_ci['wer_delta_p1_minus_zs']['delta']:+.4f}) "
+        f"| CER={p1_rms_asr_eval['overall']['cer']:.4f} | DEER={p1_rms_asr_eval['overall'].get('entity_error_rate', 0.0):.4f}"
+    )
+
     asr_rows: List[Dict[str, Any]] = []
     p1_asr_ms_by_id: Dict[str, float] = {}
-    for item, z_h, p_h, z_ms, p_ms, dur, zt, pt in zip(gold_items, zs_hyps, p1_hyps, zs_lat, p1_lat, durs, zs_trunc, p1_trunc):
+    for item, z_h, zr_h, p_h, pr_h, z_ms, p_ms, dur, zt, pt, prt, rst in zip(
+        gold_items, zs_hyps, zs_rms_hyps, p1_hyps, p1_rms_hyps, zs_lat, p1_lat, durs, zs_trunc, p1_trunc, p1_rms_trunc, rms_stats_list
+    ):
         item["zeroshot_asr"] = z_h
+        item["zeroshot_asr_rms18"] = zr_h
         item["p1_asr"] = p_h
+        item["p1_asr_rms18"] = pr_h
         p1_asr_ms_by_id[item["id"]] = float(p_ms)
         asr_rows.append(
             {
@@ -1194,12 +1262,17 @@ def run_p4_suite(args: argparse.Namespace) -> Dict[str, Any]:
                 "difficulty": item["difficulty"],
                 "ref_text": item["clean_text"],
                 "zeroshot_whisper_hyp": z_h,
+                "zeroshot_whisper_rms18_hyp": zr_h,
                 "p1_whisper_hyp": p_h,
+                "p1_whisper_rms18_hyp": pr_h,
                 "zeroshot_cer": round(evaluate_asr([item["clean_text"]], [z_h])["cer"], 4),
                 "p1_cer": round(evaluate_asr([item["clean_text"]], [p_h])["cer"], 4),
+                "p1_rms18_cer": round(evaluate_asr([item["clean_text"]], [pr_h])["cer"], 4),
                 "zeroshot_truncated": zt,
                 "p1_truncated": pt,
+                "p1_rms18_truncated": prt,
                 "audio_sec": round(dur, 3),
+                **rst,
                 "zeroshot_ms": round(z_ms, 2),
                 "p1_ms": round(p_ms, 2),
                 "p1_clip_rtf": round((p_ms / 1000.0) / max(1e-6, dur), 4),
@@ -1207,7 +1280,7 @@ def run_p4_suite(args: argparse.Namespace) -> Dict[str, Any]:
         )
     _write_jsonl(out_dir / "gold_asr_transcripts.jsonl", asr_rows)
 
-    # ---- Layer 2: All 4 Gemma-3-4B Arms on Gold-100 (3 views) + Synth Test ----
+    # ---- Layer 2: All 4 Gemma-3-4B Arms on Gold-100 (Raw + RMS18 + Clean + ZS) + Synth Test ----
     arms: List[Tuple[str, Optional[str]]] = [
         ("zero_shot_base", None),
         ("clean_sft", args.clean_sft),
@@ -1216,6 +1289,7 @@ def run_p4_suite(args: argparse.Namespace) -> Dict[str, Any]:
     ]
     layer2_slm: Dict[str, Any] = {}
     gold_p1_traces_by_arm: Dict[str, List[Dict[str, Any]]] = {}
+    gold_p1_rms18_traces_by_arm: Dict[str, List[Dict[str, Any]]] = {}
     gold_zs_traces_by_arm: Dict[str, List[Dict[str, Any]]] = {}
     synth_noisy_traces_by_arm: Dict[str, List[Dict[str, Any]]] = {}
     asr_downstream_gain_by_arm: Dict[str, Any] = {}
@@ -1240,6 +1314,9 @@ def run_p4_suite(args: argparse.Namespace) -> Dict[str, Any]:
 
         g_clean, tr_gc = evaluate_slm_arm_on_records(gold_items, "clean_text", _gen, args.batch_size, train_call_keys_core)
         g_p1, tr_gp1 = evaluate_slm_arm_on_records(gold_items, "p1_asr", _gen, args.batch_size, train_call_keys_core)
+        g_p1_rms, tr_gp1_rms = evaluate_slm_arm_on_records(
+            gold_items, "p1_asr_rms18", _gen, args.batch_size, train_call_keys_core
+        )
         g_zs, tr_gzs = evaluate_slm_arm_on_records(gold_items, "zeroshot_asr", _gen, args.batch_size, train_call_keys_core)
         st_clean, _ = evaluate_slm_arm_on_records(synth_test, "clean_text", _gen, args.batch_size, train_call_keys_core)
         st_noisy, tr_stn = evaluate_slm_arm_on_records(synth_test, "noisy_asr", _gen, args.batch_size, train_call_keys_core)
@@ -1249,17 +1326,23 @@ def run_p4_suite(args: argparse.Namespace) -> Dict[str, Any]:
         greet_probe = evaluate_casual_greeting_holdout(_gen, batch_size=min(16, args.batch_size))
 
         gold_p1_traces_by_arm[arm_name] = tr_gp1
+        gold_p1_rms18_traces_by_arm[arm_name] = tr_gp1_rms
         gold_zs_traces_by_arm[arm_name] = tr_gzs
         synth_noisy_traces_by_arm[arm_name] = tr_stn
 
         # Paired ASR-to-ASR downstream gain (`gold_p1_asr` vs `gold_zeroshot_asr` on the same arm — Claude M5!)
         p1_ok = [bool(r["breakdown_core"]["task_success"]) for r in tr_gp1]
+        p1_rms_ok = [bool(r["breakdown_core"]["task_success"]) for r in tr_gp1_rms]
         zs_ok = [bool(r["breakdown_core"]["task_success"]) for r in tr_gzs]
         cl_ok = [bool(r["breakdown_core"]["task_success"]) for r in tr_gc]
         asr_downstream_gain_by_arm[arm_name] = {
             "p1_vs_zs_asr_task_core": {
                 **paired_bootstrap_ci([float(x) for x in zs_ok], [float(x) for x in p1_ok], seed=args.seed),
                 "mcnemar": exact_mcnemar_pvalue(zs_ok, p1_ok),
+            },
+            "p1_rms18_vs_raw_task_core": {
+                **paired_bootstrap_ci([float(x) for x in p1_ok], [float(x) for x in p1_rms_ok], seed=args.seed),
+                "mcnemar": exact_mcnemar_pvalue(p1_ok, p1_rms_ok),
             },
             "p1_asr_minus_clean_drop_core": paired_bootstrap_ci(
                 [float(x) for x in cl_ok], [float(x) for x in p1_ok], seed=args.seed
@@ -1268,6 +1351,7 @@ def run_p4_suite(args: argparse.Namespace) -> Dict[str, Any]:
 
         # Persist ALL prediction traces cleanly for full auditability (Claude m4!)
         _write_jsonl(out_dir / f"gold_p1_predictions_{arm_name}.jsonl", tr_gp1)
+        _write_jsonl(out_dir / f"gold_p1_rms18_predictions_{arm_name}.jsonl", tr_gp1_rms)
         _write_jsonl(out_dir / f"gold_clean_predictions_{arm_name}.jsonl", tr_gc)
         _write_jsonl(out_dir / f"gold_zeroshot_predictions_{arm_name}.jsonl", tr_gzs)
         _write_jsonl(out_dir / f"synth_test_noisy_predictions_{arm_name}.jsonl", tr_stn)
@@ -1276,6 +1360,7 @@ def run_p4_suite(args: argparse.Namespace) -> Dict[str, Any]:
             "adapter": adapter_p,
             "gold_clean": g_clean,
             "gold_p1_asr": g_p1,
+            "gold_p1_asr_rms18": g_p1_rms,
             "gold_zeroshot_asr": g_zs,
             "synth_test_clean": st_clean,
             "synth_test_noisy": st_noisy,
@@ -1284,7 +1369,8 @@ def run_p4_suite(args: argparse.Namespace) -> Dict[str, Any]:
         }
         print(
             f"  DONE {arm_name} | gold_clean={g_clean['overall']['task_success_core']:.3f} | "
-            f"gold_p1_asr={g_p1['overall']['task_success_core']:.3f} (all_norm={g_p1['overall']['task_success_all_slots']:.3f}) | "
+            f"gold_p1_raw={g_p1['overall']['task_success_core']:.3f} | "
+            f"gold_p1_rms18={g_p1_rms['overall']['task_success_core']:.3f} | "
             f"gold_zs_asr={g_zs['overall']['task_success_core']:.3f} | "
             f"synth_test_noisy={st_noisy['overall']['task_success_core']:.3f} | "
             f"cf={cf_probe['followed_rate']:.3f} | greet_probe={greet_probe['intent_acc']:.3f}"
@@ -1355,14 +1441,27 @@ def run_p4_suite(args: argparse.Namespace) -> Dict[str, Any]:
         "synth_test_count": len(synth_test),
         "layer1_asr": {
             "zeroshot_whisper": zs_asr_eval,
+            "zeroshot_whisper_rms18": zs_rms_asr_eval,
             "p1_whisper": p1_asr_eval,
+            "p1_whisper_rms18": p1_rms_asr_eval,
             "paired_p1_vs_zeroshot_ci": asr_paired_ci,
+            "paired_p1_rms18_vs_raw_ci": asr_rms_vs_raw_ci,
+            "paired_p1_vs_zeroshot_rms18_ci": asr_paired_rms_ci,
         },
         "layer2_slm": layer2_slm,
         "asr_downstream_gain_by_arm": asr_downstream_gain_by_arm,
-        "head_to_head_gold_p1_asr": build_head_to_head_comparisons(gold_p1_traces_by_arm, seed=args.seed),
-        "head_to_head_gold_zeroshot_asr": build_head_to_head_comparisons(gold_zs_traces_by_arm, seed=args.seed),
-        "head_to_head_synth_test_noisy": build_head_to_head_comparisons(synth_noisy_traces_by_arm, seed=args.seed),
+        "head_to_head_gold_p1_asr": build_head_to_head_comparisons(
+            gold_p1_traces_by_arm, primary_pair="noisy_sft_vs_clean_sft", seed=args.seed
+        ),
+        "head_to_head_gold_p1_asr_rms18": build_head_to_head_comparisons(
+            gold_p1_rms18_traces_by_arm, primary_pair="", seed=args.seed
+        ),
+        "head_to_head_gold_zeroshot_asr": build_head_to_head_comparisons(
+            gold_zs_traces_by_arm, primary_pair="", seed=args.seed
+        ),
+        "head_to_head_synth_test_noisy": build_head_to_head_comparisons(
+            synth_noisy_traces_by_arm, primary_pair="", seed=args.seed
+        ),
         "layer3_systems": layer3_systems,
     }
     (out_dir / "p4_eval_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")

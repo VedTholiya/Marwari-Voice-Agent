@@ -35,6 +35,7 @@ from src.evals.run_eval_suite import (
     load_gold_dataset_with_audio,
     paired_asr_bootstrap_ci,
     paired_bootstrap_ci,
+    rms_normalize_audio,
     select_stratified_latency_sample,
     verify_zero_gold_leakage_full,
 )
@@ -164,6 +165,14 @@ def test_hf_audio_decode_without_torchcodec_and_real_gemma_stop_ids(tmp_path: Pa
     sf.write(buf, wav_48k, 48000, format="WAV")
     mono, sr = _decode_hf_audio_entry_soundfile({"bytes": buf.getvalue(), "path": "gold_001.wav"}, "gold_001")
     assert sr == 16000 and abs(len(mono) - 16000) <= 2 and np.isfinite(mono).all()
+
+    # Peak-limited RMS normalization lifts quiet -48 dBFS audio cleanly to -18 dBFS without clipping, leaves silence untouched
+    quiet = (0.0056 * np.sin(2.0 * np.pi * 440.0 * np.arange(16000) / 16000.0)).astype(np.float32)  # ~-48 dBFS RMS
+    normed, rms_st = rms_normalize_audio(quiet, target_dbfs=-18.0, peak_limit=0.95)
+    assert abs(rms_st["achieved_rms_dbfs"] - (-18.0)) < 0.2 and float(np.max(np.abs(normed))) <= 0.95
+    assert rms_st["peak_limited"] is False and rms_st["gain_db"] > 25.0
+    sil_out, sil_st = rms_normalize_audio(np.zeros(1600, dtype=np.float32))
+    assert float(np.max(np.abs(sil_out))) == 0.0 and sil_st["gain_db"] == 0.0
 
     # Test real cached Gemma-3 tokenizer stop-ID helper (prevents Codex B1 crash!)
     from transformers import AutoTokenizer

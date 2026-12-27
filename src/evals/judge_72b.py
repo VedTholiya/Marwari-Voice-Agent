@@ -97,14 +97,16 @@ JUDGE_SYSTEM_PROMPT = (
     "}"
 )
 
-# Full schema reference + 6 Gold-disjoint few-shot examples (1 per locked intent) for `qwen72b_fewshot_ref` (Claude B3!)
+# Full P2 training slot schema + 6 Gold-disjoint few-shot examples (1 per locked intent) for `qwen72b_fewshot_ref` (Claude B3 / N2)
 FEWSHOT_SCHEMA_ADDENDUM = (
-    "\nExact flat JSON slot schema by intent:\n"
-    "- mandi_price: {\"intent\":\"mandi_price\",\"crop\":\"<canonical_crop_csv>\",\"mandi\":\"<canonical_mandi_csv>\",\"day\":\"today|yesterday\"}\n"
-    "- weather_forecast: {\"intent\":\"weather_forecast\",\"district\":\"<canonical_district>\",\"day\":\"today|tomorrow|tonight|next_3_days\",\"days\":3}\n"
-    "- govt_scheme: {\"intent\":\"govt_scheme\",\"scheme\":\"pm_kisan|pmfby|pm_kusum|tarbandi|kcc|diggi_subsidy|farm_pond|cm_kisan_raj|gopal_credit_card|micro_irrigation|pashudhan_bima|pkvy|polyhouse_subsidy|raj_kisan_sathi|soil_health_card\",\"query\":\"<query_key>\"}\n"
-    "- crop_advisory: {\"intent\":\"crop_advisory\",\"crop\":\"<canonical_crop>\",\"issue\":\"blight|aphids|sowing_seed_rate|wilt|first_irrigation|termites|frost_protection|fertilizer|harvest_timing|weeds\"}\n"
-    "- clarify (1 turn): {\"intent\":\"clarify\",\"missing\":[\"crop\"|\"mandi\"|\"district\"|\"scheme\"|\"issue\"]}\n"
+    "\nExact flat JSON slot schema by intent (use ONLY applicable slots):\n"
+    "- mandi_price: {\"intent\":\"mandi_price\",\"crop\":\"<canonical_crop_csv>\",\"mandi\":\"<canonical_mandi_csv>\",\"day\":\"today|yesterday\",\"period\":\"last_week\",\"price_type\":\"msp|modal|min|max\",\"quantity_qtl\":<num>}\n"
+    "  (Omit day when period is used; omit optional price_type/quantity_qtl unless asked.)\n"
+    "- weather_forecast: {\"intent\":\"weather_forecast\",\"district\":\"<canonical_district>\",\"day\":\"today|tomorrow|tonight\"} OR {\"intent\":\"weather_forecast\",\"district\":\"<canonical_district>\",\"days\":<int e.g. 3 or 5>}\n"
+    "  (Use `days` integer for multi-day forecasts without `day`; do not use `next_3_days`.)\n"
+    "- govt_scheme: {\"intent\":\"govt_scheme\",\"scheme\":\"pm_kisan|pmfby|pm_kusum|tarbandi|kcc|diggi_subsidy|farm_pond|cm_kisan_raj|gopal_credit_card|micro_irrigation|pashudhan_bima|pkvy|polyhouse_subsidy|raj_kisan_sathi|soil_health_card|kisan_kalyan_kosh\",\"query\":\"amount|installment_amount|ekyc|aadhaar_seeding|land_verification|status_check|subsidy|farmer_share|premium_rabi|premium_kharif|claim_process|deadline_hours|helpline|apply|eligibility|interest_rate|subvention|loan_limit|machinery_subsidy|documents|fee|where|assistance|support\"}\n"
+    "- crop_advisory: {\"intent\":\"crop_advisory\",\"crop\":\"<canonical_crop>\",\"issue\":\"blight|aphids|sowing_seed_rate|wilt|first_irrigation|termites|frost_protection|fertilizer|harvest_timing|irrigation|pest_control|seed_treatment|weed_control|storage\"}\n"
+    "- clarify (1 turn): {\"intent\":\"clarify\",\"missing\":[\"crop\"|\"mandi\"|\"district\"|\"scheme\"|\"issue\"] , optional known slots e.g. \"crop\"/\"mandi\"/\"district\"/\"scheme\"/\"issue\"}\n"
     "- out_of_scope (1 turn): {\"intent\":\"out_of_scope\",\"reason\":\"<short_reason>\"}\n"
     "Output ONLY <tool_call>{...}</tool_call> in Turn 1 for action intents, and ONLY <reply>...</reply> in Turn 2 (<40 words, Devanagari, standard digits, zero markdown)."
 )
@@ -808,8 +810,12 @@ def _load_whitelisted_arm_predictions(
     eval_dir: Path,
     allowed_arms: Sequence[str] = GEMMA_ARMS,
     require_all_arms: bool = True,
+    require_exact_count: Optional[int] = None,
 ) -> Dict[str, List[Dict[str, Any]]]:
-    """Load ONLY explicitly whitelisted Gemma arms and verify identical Gold-ID populations (Codex M2/M3)."""
+    """
+    Load ONLY explicitly whitelisted Gemma arms and verify identical Gold-ID populations,
+    reference transcripts, ASR inputs, and gold tool_calls across all arms (Codex M2/M3).
+    """
     arm_preds: Dict[str, List[Dict[str, Any]]] = {}
     for arm in allowed_arms:
         p = eval_dir / f"gold_p1_predictions_{arm}.jsonl"
@@ -820,8 +826,20 @@ def _load_whitelisted_arm_predictions(
     if not arm_preds:
         raise FileNotFoundError(f"No whitelisted arm predictions found under {eval_dir}")
     ref_arm = next(iter(arm_preds.keys()))
+    if require_exact_count is not None and len(arm_preds[ref_arm]) != require_exact_count:
+        raise ValueError(
+            f"FATAL: Expected exactly {require_exact_count} Gold rows per arm, found {len(arm_preds[ref_arm])} in '{ref_arm}'."
+        )
+    ref_map = {r["id"]: r for r in arm_preds[ref_arm]}
     for arm in list(arm_preds.keys())[1:]:
         _assert_unique_and_aligned(arm_preds[ref_arm], arm_preds[arm], ref_arm, arm)
+        for r in arm_preds[arm]:
+            base_r = ref_map[r["id"]]
+            for fld in ("ref_text", "input_text", "gold_tool_call"):
+                if r.get(fld) != base_r.get(fld):
+                    raise ValueError(
+                        f"FATAL: Paired input mismatch on {r['id']}.{fld} between '{ref_arm}' and '{arm}'!"
+                    )
     return arm_preds
 
 
@@ -986,18 +1004,38 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     out_dir = Path(args.output_dir or args.eval_dir)
     if args.mode == "export_human":
         arm_preds = _load_whitelisted_arm_predictions(eval_dir, allowed_arms=GEMMA_ARMS, require_all_arms=True)
-        blinded, key_map = build_blinded_judge_items(arm_preds, seed=args.seed, use_random_keys=True)
         out_dir.mkdir(parents=True, exist_ok=True)
-        km_dir = out_dir / "private_key_map"
-        km_dir.mkdir(parents=True, exist_ok=True)
-        (km_dir / "judge_blind_key_map.json").write_text(json.dumps(key_map, ensure_ascii=False, indent=2), encoding="utf-8")
+        km_path = out_dir / "private_key_map" / "judge_blind_key_map.json"
+        if km_path.exists():
+            # Reuse persisted blind keys so existing judge verdicts remain calibrated (Codex M3!)
+            key_map = json.loads(km_path.read_text(encoding="utf-8"))
+            rev_map = {(v["arm_name"], v["gold_id"]): ek for ek, v in key_map.items()}
+            blinded, _ = build_blinded_judge_items(arm_preds, seed=args.seed, use_random_keys=False)
+            for item in blinded:
+                # Match via arm_preds lookup to restore exact original eval_key
+                for arm_n, rows in arm_preds.items():
+                    if any(
+                        r["id"] == item["gold_id"]
+                        and r.get("pred_turn1", "") == item["pred_turn1"]
+                        and r.get("pred_turn2", "") == item["pred_turn2"]
+                        for r in rows
+                    ):
+                        if (arm_n, item["gold_id"]) in rev_map:
+                            item["eval_key"] = rev_map[(arm_n, item["gold_id"])]
+                            break
+        else:
+            blinded, key_map = build_blinded_judge_items(arm_preds, seed=args.seed, use_random_keys=True)
+            km_path.parent.mkdir(parents=True, exist_ok=True)
+            km_path.write_text(json.dumps(key_map, ensure_ascii=False, indent=2), encoding="utf-8")
         keys = export_human_calibration_sheet(blinded, key_map, out_dir / "human_calibration_100.csv", n_samples=args.human_sheet_n, seed=args.seed)
         print(f"Exported {len(keys)} blinded distinct-Gold-ID human rows -> {out_dir / 'human_calibration_100.csv'}")
         return
 
     # Production `judge_vllm` on MI300X 192 GB HBM3
     t0 = time.perf_counter()
-    arm_preds = _load_whitelisted_arm_predictions(eval_dir, allowed_arms=GEMMA_ARMS, require_all_arms=True)
+    arm_preds = _load_whitelisted_arm_predictions(
+        eval_dir, allowed_arms=GEMMA_ARMS, require_all_arms=True, require_exact_count=100
+    )
     gold_items_with_asr: Optional[List[Dict[str, Any]]] = None
     if not args.skip_fewshot_ref:
         first_rows = arm_preds[GEMMA_ARMS[0]]

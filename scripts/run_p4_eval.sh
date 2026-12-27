@@ -16,7 +16,7 @@ cd "$REPO_ROOT"
 
 RUN_ID="${RUN_ID:-p4a_$(date -u +%Y%m%dT%H%M%SZ)}"
 GOLD_REPO="${GOLD_REPO:-Ved-iitm/marwari-farmer-voice-eval-100}"
-GOLD_REVISION="${GOLD_REVISION:-}"
+GOLD_REVISION="${GOLD_REVISION:-7759616a2a868d34e2c24e53e8cd262555dadc4b}"
 ALLOW_PARTIAL_GOLD="${ALLOW_PARTIAL_GOLD:-0}"
 
 DATA_REPO="${DATA_REPO:-Ved-iitm/marwari-farmer-sft-5k}"

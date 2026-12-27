@@ -40,6 +40,7 @@
     - Judge `grounding_ok` is calibrated against raw factual grounding (`raw_factual_grounded`), separately from entity-gated `grounded_task_rate`.
     - Cohen's $\kappa$ returns `None` when expected disagreement is zero (never fabricated `1.0`), uses Gold-ID cluster bootstrap when multiple arms share Gold IDs, and reports both overall and excluding `zero_shot_base`. Human calibration exports 1 arm per distinct Gold ID (`100` distinct Gold IDs, `25` per arm).
   - **Fail-Closed Gold-100 Publication:** Production `runs/<RUN_ID>/` strictly requires all 100 canonical Gold IDs (`gold_001`..`gold_100`) decoded via SoundFile (`Audio(decode=False)`) and verified `private=True` HF dataset repo; partial previews are isolated under `previews/<RUN_ID>/`.
+  - **Exploratory Peak-Limited `-18 dBFS` RMS Audio Ablation (`spk_03` quiet mic gain):** Because all 35 `spk_03` recordings have clean SNR (`31.5` to `45.4 dB`) but quiet raw mic gain (`-51.4` to `-44.3 dBFS`, shifting Whisper log-mel mean by `-0.85`), Phase P4a reports raw audio as the primary prespecified benchmark and adds a peak-limited (`0.95`) `-18 dBFS` RMS-normalized exploratory ablation (`gold_p1_asr_rms18`, logging achieved RMS and peak-limit flags per clip, Holm-adjusted as exploratory).
 
 
 
