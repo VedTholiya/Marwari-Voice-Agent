@@ -1,6 +1,6 @@
 # Marwari Voice Agent: Living Architecture, Evidence & Learning Map
 
-> **Last updated:** 26 December 2026 (post-Phase P3a + Live MVP verification)
+> **Last updated:** 27 December 2026 (Phase P3b code dual-audited, hardened & 117/117 CPU-verified; ready for MI300X)
 > **Hard compute deadline:** **4 January 2027 EOD** (travel Jan 5/6; \$100 AMD MI300X credits expire Jan 7)
 > **MI300X budget spent:** about **\$3.20 / \$100** (about \$96.80 remaining across P3b and P4)
 > **Source of truth:** [STATUS.md](../STATUS.md) (live verified state), [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md) (research design), [docs/decisions.md](decisions.md) (locked choices)
@@ -48,7 +48,7 @@ flowchart LR
 | **Phase P2 (Data)** | DONE (Dec 25) | MI300X vLLM (`21m 14s`, ~\$0.85) | `Ved-iitm/marwari-farmer-sft-5k` | Exact `4,500 / 500 / 500` paired rows (`65.37%` acceptance, `0` foreign script, `0` Gold leakage, `mean_noisy_vs_clean_cer=6.36%`) |
 | **Phase P3a (SFT)** | **DONE (Dec 26)** | MI300X PyTorch (`25m 15s`, ~\$1.20) | `Ved-iitm/gemma-3-4b-marwari-{clean,noisy}-sft` | Paired parity (`846` steps); Noisy-SFT cut `val_noisy` CE `-30.2%` (`0.2014 -> 0.1405`) and shrank Clean->Noisy gap `90.7%` (`+0.0713 -> +0.0066`) |
 | **Live Voice MVP** | **DONE & Live-Smoked (Dec 26)** | MI300X live smoke + Local Gradio 6.33 | `src/demo/` | `6/6` locked intents + 1 real VAANI audio clip passed on live `Whisper P1` + `Gemma-3-4B Noisy-SFT` (`schema=True`, `grounding=pass`, `2.4 to 3.9s` eager) |
-| **Phase P3b (RL)** | Planned (Dec 27-28) | MI300X PyTorch | `Ved-iitm/gemma-3-4b-marwari-noisy-grpo` | 4 deterministic Python rewards (`schema`, `slots`, `grounded`, `voice_style`); GRPO with verifier-scored DPO fallback |
+| **Phase P3b (RL)** | **Ready for MI300X (Dec 27)** | MI300X PyTorch (~35 to 60m) | `Ved-iitm/gemma-3-4b-marwari-noisy-grpo` | Pre-RL autoregressive eval + stratified counterfactual probe + 4 hardened Python rewards + strictly on-policy GRPO / Verifier DPO (dual Codex+Claude audited, `117/117` offline pytest, `500/500` P2 val calibration) |
 | **Gold Batch #2** | Planned (Dec 30-Jan 1) | Human speakers (`70` clips) | `Ved-iitm/marwari-farmer-voice-eval-100` | Completes 100-clip multi-speaker Gold benchmark |
 | **Phase P4 (Eval)** | Planned (Jan 2-4) | MI300X PyTorch + vLLM 72B | Eval tables + calibrated judge scores | 3-layer eval on Gold-100 + `Qwen2.5-72B` judge calibrated with Cohen's $\kappa$ |
 
@@ -116,7 +116,7 @@ flowchart LR
    - Exact `4,500` train / `500` val / `500` synth_test across all 6 intents (`65.37%` acceptance across `8,414` evaluated candidates in `21.24 min`).
    - Noise split: `4,420` teacher-conditioned on P1 Marwari validation exemplars + `1,080` hybrid P1 confusion fallback.
    - Passed `0` foreign-script hits across all `16,500` strings (after patching Bengali `कुসুম` leakage caught in the 24-row smoke run), `0` Gold-100 leakage, and local `resolve_sft_records(mode="lora_bf16")` ingestion.
-4. **Engineering reliability:** `101/101` local offline pytest checks pass; Phase P2/P3a passed two independent read-only review rounds (Codex + Claude) before live MI300X runs.
+4. **Engineering reliability:** `117/117` local offline pytest checks pass; Phase P2, P3a, `src/demo/`, and Phase P3b all passed independent read-only Codex + Claude reviews before MI300X runs.
 
 ### Honest Limitations & Open Risks (Do Not Hide These)
 1. **VAANI speaker disjointness is NOT formally verified (`speaker_disjoint_verified=false`):** `ARTPARK-IISc/Vaani-transcription-part` omits explicit `speakerID` on most clips (5,452 train, 1,414 val, 1,532 test unresolved), though `audio_basename_overlap=0`, `audio_hash_overlap=0`, and `parsed_speaker_overlap=0`. Full verification requires matching against gated `ARTPARK-IISc/Vaani`.
