@@ -58,6 +58,9 @@
   - Lock E5 abstention to a single primary weighting (`uniform`), Turn-1-only `wrong_action` definition, actual scored `clarify` abstention outputs, separated `valid_response_coverage` / `action_coverage`, and fail-closed `dev_abstention_receipt.json` + frozen scorer SHA-256 + strict 19-arm manifest verification on Gold-100 (suppressing any Gold risk-coverage sweep).
 - **Full VAANI Speaker Disjointness Verification:**
   - `ARTPARK-IISc/Vaani` gated access requested (Stage-0 probe confirmed HTTP 403 `gated_pending`). Maintain `speaker_disjoint_verified=false` until gated access approves and `src/data/vaani_speaker_verify.py` verifies 100% non-placeholder `speakerID` resolution and zero cross-partition speaker/basename overlaps.
+- **Whisper 5-Best `GenerationMixin.generate` Bypass & Post-Freeze Round-2b Separation:**
+  - In `transformers 5.27.1`, `WhisperGenerationMixin.generate(..., num_beams=5, num_return_sequences=5)` duplicates beam 0 five times (`_expand_variables_for_generation` bug; reproduced on both ROCm and CPU). Bypassed cleanly in `e70e7be` (`src/evals/nbest_abstention.py`) via `GenerationMixin.generate` with explicit Hindi `decoder_input_ids`, a `<=30s` short-form duration guard, and a fail-closed text-only `>=50%` diversity collapse guard across both live and cached `p1_nbest` (restoring `mean_unique_hypotheses=5.00` on both Dev-60 and Gold-100 with all 4 frozen scorer hashes untouched).
+  - Lock the completed Round-2 unified Gold-100 release (`Ved-iitm/marwari-voice-r2-results@9e1511c85a39256ac53d69224f9d60d2fb87bcff`, 19 arms + E0 + E4 + E5, 10-hypothesis Holm-Bonferroni) as permanently frozen. Any additional confirmation runs after seeing Gold-100 (such as 3-seed `Arm D`/`Arm F` or `17.9%`-CER `Arm D-random`) must be reported strictly as a separate **post-hoc Round-2b confirmatory extension**, never merged retroactively into the preregistered Round-2 Holm table.
 
 
 
