@@ -1,8 +1,8 @@
 # Marwari Voice Agent: Living Architecture, Evidence & Learning Map
 
-> **Last updated:** 28 December 2026 (Phase P4a COMPLETE & locally SHA-256 verified `@d93e01fefc98`: prespecified primary `noisy_sft` vs `clean_sft` `+12.0` pts, `p=0.0018`; `noisy_sft_rl` best at `42.0%` real Gold-100 Core Task & `0.626` Slot F1; merged BF16 `1.75x` faster at `2.13s` E2E; next: Phase P4b 72B Judge!)
+> **Last updated:** 28 December 2026 (Phase P4a + P4b COMPLETE & locally SHA-256 verified `@d93e01fefc98` / `@9bfe0680651e`: deterministic primary `+12.0` pts `p=0.0018`, blinded 72B Judge `+9.0` pts `44%` vs `35%`, tuned-arm cross-verifier $\kappa=0.755$; ~\$6 / \$100 spent -> ~\$94 left for highest-ROI post-P4 upgrades!)
 > **Hard compute deadline:** **4 January 2027 EOD** (travel Jan 5/6; \$100 AMD MI300X credits expire Jan 7)
-> **MI300X budget spent:** about **\$5.45 / \$100** (about \$94.55 remaining for Phase P4b 72B judge + post-P4 improvements)
+> **MI300X budget spent:** about **\$6.00 / \$100** (about \$94.00 / ~47 GPU-hours remaining before Jan 4)
 > **Source of truth:** [STATUS.md](../STATUS.md) (live verified state), [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md) (research design), [docs/decisions.md](decisions.md) (locked choices)
 
 ---
@@ -51,7 +51,7 @@ flowchart LR
 | **Phase P3b (RL)** | **DONE (Dec 27)** | MI300X PyTorch (`33m 45s`, ~\$1.25) | `Ved-iitm/gemma-3-4b-marwari-noisy-grpo@be5fdd7b9877` | Free-running val: Noisy-SFT beat Clean-SFT `+9.2` pts (`85.8% -> 95.0%`, novel `+10.9` pts, `96.7%` counterfactual); pilot (`10.94%` mixed < `20%`) triggered Verifier-DPO (`22` pairs, `12` steps, `KL=0.062`) -> doubled unseen greetings `40% -> 80%`, `val_clean` `99.2%`, novel `val_noisy` `94.6%` (`94.4%` overall) |
 | **Gold Batch #2** | **DONE (`100/100` clips, Dec 27)** | Human speakers (`spk_01:15`, `spk_02:50`, `spk_03:35`) | `Ved-iitm/marwari-farmer-voice-eval-100@7759616a2a86` | Complete 100-clip multi-speaker Gold benchmark (`514.2s`, 16 kHz mono WAV; quiet `spk_03` mic gain covered via raw + peak-limited `-18 dBFS` RMS ablation) |
 | **Phase P4a (3-Layer Eval)** | **DONE (Dec 28)** | MI300X PyTorch (`27m`, ~\$1.00) | `Ved-iitm/marwari-voice-p4-eval-results@d93e01fefc98` | **25/25 locally SHA-256 verified:** P1 Whisper cut Gold-100 WER `71.2% -> 62.5%` (`-8.8` pts), DEER `71.4% -> 56.7%` (`-14.7` pts); Primary `noisy_sft` vs `clean_sft` **`+12.0` pts** (`28% -> 40%`, `p=0.0018`); **`noisy_sft_rl` best at `42.0%` (`+14.0` pts, `p=0.0005`, Slot F1 `0.626`, Raw Grounding `96%`)**; Merged BF16 `1.75x` faster (`2.13s` E2E, `34.95 tok/s`, `8.81 GB`) |
-| **Phase P4b (72B Judge)** | **NEXT (Dec 28)** | MI300X vLLM 0.29.0 (~20m, ~\$0.70) | `Ved-iitm/marwari-voice-p4-eval-results` | `Qwen/Qwen2.5-72B-Instruct` 6-shot reference + blinded 400-row judge + `human_calibration_100.csv` -> Cohen's $\kappa$ |
+| **Phase P4b (72B Judge)** | **DONE (Dec 28)** | MI300X vLLM 0.29.0 (`3.97m`, ~\$0.55) | `Ved-iitm/marwari-voice-p4-eval-results@9bfe0680651e` | **7/7 locally SHA-256 verified:** `400/400` (`100%`) parsed; blinded 72B Judge `noisy_sft=44%` & `noisy_sft_rl=44%` vs `clean_sft=35%` (**`+9.0` pts**, CI `[+1, +17]`); tuned-arm cross-verifier **$\kappa=0.7549$** (`88.3%` agreement); `human_calibration_100.csv` ready (`25/arm`). Note: 6-shot `Qwen2.5-72B` ref got `0%` strict (omitted `</tool_call>`; relaxed Turn-1 core slots `59%` clean / `42%` P1-ASR) |
 
 ---
 
