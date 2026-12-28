@@ -105,12 +105,12 @@ JUDGE_SYSTEM_PROMPT = (
 FEWSHOT_SCHEMA_ADDENDUM = (
     "\nExact flat JSON slot schema by intent (use ONLY applicable slots):\n"
     "- mandi_price: {\"intent\":\"mandi_price\",\"crop\":\"<canonical_crop_csv>\",\"mandi\":\"<canonical_mandi_csv>\",\"day\":\"today|yesterday\",\"period\":\"last_week\",\"price_type\":\"msp|modal|min|max\",\"quantity_qtl\":<num>,\"quantity_bags\":<num>,\"season\":\"rabi|kharif\",\"threshold\":<num>,\"threshold_kg\":<num>}\n"
-    "  (Always include `mandi` when asked, omit `mandi` only for national MSP queries without a mandi; omit `day` when `period` is used; omit optional slots unless asked.)\n"
+    "  (Always include `mandi` when asked, omit `mandi` only for national MSP queries without a mandi; if the farmer names no mandi and does not ask for MSP, use clarify with missing:[\"mandi\"] and NEVER guess a mandi or add price_type:\"msp\"; omit `day` when `period` is used; omit optional slots unless asked.)\n"
     "- weather_forecast: {\"intent\":\"weather_forecast\",\"district\":\"<canonical_district>\",\"day\":\"today|tomorrow|tonight|today_evening\",\"event\":\"rain|frost|heatwave|hail|dust_storm|fog|wind|alert|mavath_rain\"} OR {\"intent\":\"weather_forecast\",\"district\":\"<canonical_district>\",\"days\":<int e.g. 3 or 5>,\"event\":\"...\"}\n"
     "  (Omit `event` for general forecasts; use `days` integer without `day` for multi-day forecasts.)\n"
     "- govt_scheme: {\"intent\":\"govt_scheme\",\"scheme\":\"pm_kisan|pmfby|pm_kusum|tarbandi|kcc|diggi_subsidy|farm_pond|cm_kisan_raj|gopal_credit_card|micro_irrigation|pashudhan_bima|pkvy|polyhouse_subsidy|raj_kisan_sathi|soil_health_card|kisan_kalyan_kosh\",\"query\":\"amount|installment_amount|ekyc|aadhaar_seeding|land_verification|status_check|subsidy|farmer_share|premium_rabi|premium_kharif|premium_commercial|claim_process|deadline_hours|helpline|apply|eligibility|interest_rate|subvention|loan_limit|machinery_subsidy|documents|fee|where|assistance|support\",\"land_ha\":<num>,\"hp\":<num>,\"amount_lakh\":<num>}\n"
     "- crop_advisory: {\"intent\":\"crop_advisory\",\"crop\":\"<canonical_crop>\",\"issue\":\"blight|aphids|sowing_seed_rate|wilt|first_irrigation|termites|frost_protection|downy_mildew|fertilizer|yellow_mosaic|variety|harvest_timing|drip_irrigation|pink_bollworm|weeds\",\"crop_age_days\":<int>}\n"
-    "- clarify (1 turn): {\"intent\":\"clarify\",\"missing\":[\"crop\"|\"mandi\"|\"district\"|\"scheme\"|\"issue\"|\"day\"|\"quantity_qtl\"], optional known slots e.g. \"crop\"/\"mandi\"/\"district\"/\"scheme\"/\"issue\"}\n"
+    "- clarify (1 turn): {\"intent\":\"clarify\",\"missing\":[\"crop\"|\"mandi\"|\"district\"|\"scheme\"|\"issue\"|\"day\"|\"quantity_qtl\"], optional known companion slot ONLY if NOT in missing (NEVER repeat a slot listed in `missing`!)}\n"
     "- out_of_scope (1 turn): {\"intent\":\"out_of_scope\",\"reason\":\"<short_reason>\"}\n"
     "Output ONLY <tool_call>{...}</tool_call> in Turn 1 for action intents, and ONLY <reply>...</reply> in Turn 2 (<40 words, Devanagari, standard digits, zero markdown)."
 )
@@ -127,6 +127,7 @@ FEWSHOT_JSON_FORMAT_ADDENDUM = (
 # wrapper keys, illegal slots, premature Turn-1 action replies, and missing clarify/OOS replies).
 FEWSHOT_TURN1_JSON_SCHEMA: Dict[str, Any] = {
     "anyOf": [
+        # 1a. Standard mandi_price (mandi REQUIRED so missing-mandi queries cannot emit incomplete action calls!)
         {
             "type": "object",
             "additionalProperties": False,
@@ -135,7 +136,7 @@ FEWSHOT_TURN1_JSON_SCHEMA: Dict[str, Any] = {
                 "tool_call": {
                     "type": "object",
                     "additionalProperties": False,
-                    "required": ["intent", "crop"],
+                    "required": ["intent", "crop", "mandi"],
                     "properties": {
                         "intent": {"const": "mandi_price"},
                         "crop": {"type": "string", "minLength": 2, "maxLength": 64},
@@ -148,6 +149,27 @@ FEWSHOT_TURN1_JSON_SCHEMA: Dict[str, Any] = {
                         "season": {"type": "string", "enum": ["rabi", "kharif"]},
                         "threshold": {"type": "number"},
                         "threshold_kg": {"type": "number"},
+                    },
+                }
+            },
+        },
+        # 1b. National MSP mandi_price (mandi optional ONLY when price_type == "msp")
+        {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["tool_call"],
+            "properties": {
+                "tool_call": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["intent", "crop", "price_type"],
+                    "properties": {
+                        "intent": {"const": "mandi_price"},
+                        "crop": {"type": "string", "minLength": 2, "maxLength": 64},
+                        "price_type": {"const": "msp"},
+                        "day": {"type": "string", "enum": ["today", "yesterday"]},
+                        "season": {"type": "string", "enum": ["rabi", "kharif"]},
+                        "quantity_qtl": {"type": "number"},
                     },
                 }
             },
@@ -220,6 +242,45 @@ FEWSHOT_TURN1_JSON_SCHEMA: Dict[str, Any] = {
                 }
             },
         },
+        # 5a. clarify missing crop (optional known mandi)
+        {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["tool_call", "reply"],
+            "properties": {
+                "tool_call": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["intent", "missing"],
+                    "properties": {
+                        "intent": {"const": "clarify"},
+                        "missing": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"const": "crop"}},
+                        "mandi": {"type": "string", "minLength": 2, "maxLength": 48},
+                    },
+                },
+                "reply": {"type": "string", "minLength": 4, "maxLength": 420},
+            },
+        },
+        # 5b. clarify missing mandi or issue (optional known crop)
+        {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["tool_call", "reply"],
+            "properties": {
+                "tool_call": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["intent", "missing"],
+                    "properties": {
+                        "intent": {"const": "clarify"},
+                        "missing": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"enum": ["mandi", "issue"]}},
+                        "crop": {"type": "string", "minLength": 2, "maxLength": 48},
+                    },
+                },
+                "reply": {"type": "string", "minLength": 4, "maxLength": 420},
+            },
+        },
+        # 5c. clarify general (forbids contradicting provided companion slots!)
         {
             "type": "object",
             "additionalProperties": False,
@@ -240,11 +301,6 @@ FEWSHOT_TURN1_JSON_SCHEMA: Dict[str, Any] = {
                                 "enum": ["crop", "mandi", "district", "scheme", "issue", "day", "quantity_qtl"],
                             },
                         },
-                        "crop": {"type": "string", "minLength": 2, "maxLength": 48},
-                        "mandi": {"type": "string", "minLength": 2, "maxLength": 48},
-                        "district": {"type": "string", "minLength": 2, "maxLength": 48},
-                        "scheme": {"type": "string", "minLength": 2, "maxLength": 48},
-                        "issue": {"type": "string", "minLength": 2, "maxLength": 48},
                     },
                 },
                 "reply": {"type": "string", "minLength": 4, "maxLength": 420},

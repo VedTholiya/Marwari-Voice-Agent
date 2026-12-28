@@ -867,13 +867,22 @@ def test_repaired_72b_schema_json_constraints_and_fail_closed(tmp_path: Path, mo
     for bogus in ("weed_control", "pest_control", "seed_treatment", "storage"):
         assert bogus not in FEWSHOT_SCHEMA_ADDENDUM
 
-    assert len(FEWSHOT_TURN1_JSON_SCHEMA["anyOf"]) == 6
-    mandi_branch = FEWSHOT_TURN1_JSON_SCHEMA["anyOf"][0]["properties"]["tool_call"]
-    assert "mandi" not in mandi_branch["required"]  # National MSP omits mandi (N3/M11)!
-    weather_branch = FEWSHOT_TURN1_JSON_SCHEMA["anyOf"][1]["properties"]["tool_call"]
+    branches = FEWSHOT_TURN1_JSON_SCHEMA["anyOf"]
+    assert len(branches) == 9
+    # Branch 1a requires mandi for standard mandi_price; Branch 1b allows omitting mandi ONLY when price_type=="msp"
+    mandi_std = branches[0]["properties"]["tool_call"]
+    assert "mandi" in mandi_std["required"]
+    mandi_msp = branches[1]["properties"]["tool_call"]
+    assert "mandi" not in mandi_msp["required"] and mandi_msp["properties"]["price_type"] == {"const": "msp"}
+    weather_branch = branches[2]["properties"]["tool_call"]
     assert "today_evening" in weather_branch["properties"]["day"]["enum"]
     for ev_k in ("wind", "alert", "mavath_rain"):
         assert ev_k in weather_branch["properties"]["event"]["enum"]
+    # Clarify branches forbid putting 'scheme' in both missing and top-level keys!
+    clarify_branches = [b["properties"]["tool_call"] for b in branches if b["properties"]["tool_call"]["properties"]["intent"] == {"const": "clarify"}]
+    assert len(clarify_branches) == 3
+    for cb in clarify_branches:
+        assert "scheme" not in cb["properties"]
     assert FEWSHOT_TURN2_JSON_SCHEMA["required"] == ["reply"]
 
     # Deterministic JSON -> XML formatting for all 3 envelope shapes
