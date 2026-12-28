@@ -267,10 +267,15 @@ def native_bf16_supported() -> bool:
 class ChatTemplatePolicy:
     supports_enable_thinking: bool
     fold_system_into_user: bool
+    non_final_assistant_differs: bool = False
 
 
 def resolve_chat_template_policy(tokenizer: Any) -> ChatTemplatePolicy:
-    """Resolve chat template capabilities once up front rather than retrying blindly per prefix."""
+    """
+    Resolve chat template capabilities once up front rather than retrying blindly per prefix.
+    Also probes a 2-assistant-turn conversation to detect templates like Qwen3 (`enable_thinking=False`)
+    where non-final assistant turns omit `<think>\\n\\n</think>\\n\\n` relative to `add_generation_prompt=True`.
+    """
     probe_sys = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "u1"},
@@ -280,6 +285,7 @@ def resolve_chat_template_policy(tokenizer: Any) -> ChatTemplatePolicy:
         {"role": "user", "content": "sys\n\nu1"},
         {"role": "assistant", "content": "a1"},
     ]
+    base_pol: Optional[ChatTemplatePolicy] = None
     for fold in (False, True):
         msgs = probe_folded if fold else probe_sys
         for supports_thinking in (True, False):
@@ -289,17 +295,48 @@ def resolve_chat_template_policy(tokenizer: Any) -> ChatTemplatePolicy:
             try:
                 out = tokenizer.apply_chat_template(msgs, **kwargs)
                 if isinstance(out, str) and "sys" in out and "u1" in out and "a1" in out:
-                    return ChatTemplatePolicy(
+                    base_pol = ChatTemplatePolicy(
                         supports_enable_thinking=supports_thinking,
                         fold_system_into_user=fold,
+                        non_final_assistant_differs=False,
                     )
+                    break
             except TypeError:
                 continue
             except Exception:
                 break
-    raise RuntimeError(
-        "Tokenizer chat template failed preflight for both native system role and folded user turn."
-    )
+        if base_pol is not None:
+            break
+
+    if base_pol is None:
+        raise RuntimeError(
+            "Tokenizer chat template failed preflight for both native system role and folded user turn."
+        )
+
+    # Probe 2-turn multi-turn prefix invariance (e.g. Gemma-3 vs Qwen3 non-final assistant rendering)
+    probe_2turn = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "u2"},
+        {"role": "assistant", "content": "a2"},
+    ]
+    try:
+        full_5 = render_chat(tokenizer, probe_2turn, add_generation_prompt=False, policy=base_pol)
+        p_t1 = render_chat(tokenizer, probe_2turn[:2], add_generation_prompt=True, policy=base_pol)
+        u_t1 = render_chat(tokenizer, probe_2turn[:3], add_generation_prompt=False, policy=base_pol)
+        p_t2 = render_chat(tokenizer, probe_2turn[:4], add_generation_prompt=True, policy=base_pol)
+        if full_5.startswith(p_t1) and full_5.startswith(u_t1) and full_5.startswith(p_t2):
+            return base_pol
+        if u_t1.startswith(p_t1) and full_5.startswith(p_t2):
+            return ChatTemplatePolicy(
+                supports_enable_thinking=base_pol.supports_enable_thinking,
+                fold_system_into_user=base_pol.fold_system_into_user,
+                non_final_assistant_differs=True,
+            )
+    except Exception:
+        pass
+    return base_pol
 
 
 def render_chat(
@@ -499,6 +536,83 @@ def build_sft_example(
     }
 
 
+def build_sft_examples_for_dialogue(
+    tokenizer: Any,
+    messages: Sequence[Dict[str, str]],
+    max_seq_len: int = 1024,
+    policy: Optional[ChatTemplatePolicy] = None,
+) -> Optional[List[Dict[str, Any]]]:
+    """
+    Build exact assistant-only SFT example(s) for a dialogue across model families:
+      - When `policy.non_final_assistant_differs` is False (e.g. Gemma-3-4B-IT): packs all
+        assistant turns into 1 sequence via `build_sft_example()` (identical to Round 1).
+      - When `policy.non_final_assistant_differs` is True (e.g. Qwen3-4B with `enable_thinking=False`,
+        where `<think>\\n\\n</think>\\n\\n` is emitted ONLY on the final assistant turn): emits one
+        exact inference-matched example per assistant turn (`messages[:idx+1]` supervising ONLY turn `idx`)
+        so Turn-1 training matches Turn-1 inference bit-for-bit with identical total supervised tokens
+        and exact cross-family `val_content_bpb`.
+    Returns None if ANY turn fails validation or exceeds `max_seq_len` (atomic dialogue eligibility).
+    """
+    pol = policy or resolve_chat_template_policy(tokenizer)
+    assistant_indices = [i for i, m in enumerate(messages) if m.get("role") == "assistant"]
+    if not assistant_indices:
+        raise ValueError("SFT messages must include at least one 'assistant' turn")
+
+    if (not pol.non_final_assistant_differs) or len(assistant_indices) == 1:
+        ex = build_sft_example(tokenizer, messages, max_seq_len=max_seq_len, policy=pol)
+        return [ex] if ex is not None else None
+
+    turn_examples: List[Dict[str, Any]] = []
+    bos_id = getattr(tokenizer, "bos_token_id", None)
+    for idx in assistant_indices:
+        sub_msgs = messages[: idx + 1]
+        prompt_str = render_chat(tokenizer, sub_msgs[:-1], add_generation_prompt=True, policy=pol)
+        upto_str = render_chat(tokenizer, sub_msgs, add_generation_prompt=False, policy=pol)
+        if not upto_str.startswith(prompt_str):
+            raise ValueError(
+                f"Per-turn template prefix mismatch at turn index {idx}: upto_str does not start with prompt_str."
+            )
+        prompt_ids = tokenizer.encode(prompt_str, add_special_tokens=False)
+        upto_ids = tokenizer.encode(upto_str, add_special_tokens=False)
+        if bos_id is not None and upto_ids.count(bos_id) > 1:
+            raise ValueError(f"Double BOS token detected at turn index {idx}.")
+        if len(upto_ids) > max_seq_len:
+            return None
+        if len(upto_ids) <= len(prompt_ids) or upto_ids[: len(prompt_ids)] != prompt_ids:
+            raise ValueError(f"Per-turn boundary merge detected at turn index {idx}.")
+
+        content_text = messages[idx]["content"]
+        content_prefix_str = prompt_str + content_text
+        if not upto_str.startswith(content_prefix_str):
+            raise ValueError(f"Per-turn content-only BPB alignment failed at turn index {idx}.")
+        content_end_ids = tokenizer.encode(content_prefix_str, add_special_tokens=False)
+        if not (
+            len(prompt_ids) < len(content_end_ids) <= len(upto_ids)
+            and upto_ids[: len(content_end_ids)] == content_end_ids
+        ):
+            raise ValueError(f"Per-turn content-only BPB token boundary merge at turn index {idx}.")
+
+        labels = [-100] * len(upto_ids)
+        content_labels = [-100] * len(upto_ids)
+        labels[len(prompt_ids) : len(upto_ids)] = upto_ids[len(prompt_ids) : len(upto_ids)]
+        content_labels[len(prompt_ids) : len(content_end_ids)] = upto_ids[len(prompt_ids) : len(content_end_ids)]
+        supervised_tokens = len(upto_ids) - len(prompt_ids)
+        turn_examples.append(
+            {
+                "input_ids": upto_ids,
+                "attention_mask": [1] * len(upto_ids),
+                "labels": labels,
+                "content_labels": content_labels,
+                "prompt_len": len(prompt_ids),
+                "supervised_tokens": supervised_tokens,
+                "assistant_utf8_bytes": len(upto_str[len(prompt_str) :].encode("utf-8")),
+                "content_utf8_bytes": len(content_text.encode("utf-8")),
+                "assistant_turns": 1,
+            }
+        )
+    return turn_examples
+
+
 def _record_to_messages(
     rec: Dict[str, Any],
     input_field: str,
@@ -555,18 +669,27 @@ class FarmerSFTDataset(Dataset):
         other_field = "clean_text" if input_field == "noisy_asr" else "noisy_asr"
 
         for idx, rec in enumerate(records):
+            is_noisy_only = bool(rec.get("relabelled_clarify") is True or rec.get("arm_view_only") == "noisy_asr")
+            if input_field == "clean_text" and is_noisy_only:
+                raise ValueError(
+                    f"Refusing input_field='clean_text' on noisy-only / relabelled_clarify record "
+                    f"(id={rec.get('id')!r}). Relabelled clarify targets are valid ONLY for noisy_asr views."
+                )
+
             msgs = _record_to_messages(rec, input_field, target_field, system_prompt)
-            ex = build_sft_example(tokenizer, msgs, max_seq_len=max_seq_len, policy=self.policy)
-            if ex is None:
+            ex_list = build_sft_examples_for_dialogue(
+                tokenizer, msgs, max_seq_len=max_seq_len, policy=self.policy
+            )
+            if ex_list is None:
                 self.dropped_truncated += 1
                 continue
 
-            if require_paired_fit and "messages" not in rec and other_field in rec:
+            if require_paired_fit and (not is_noisy_only) and "messages" not in rec and other_field in rec:
                 other_msgs = _record_to_messages(rec, other_field, target_field, system_prompt)
-                other_ex = build_sft_example(
+                other_ex_list = build_sft_examples_for_dialogue(
                     tokenizer, other_msgs, max_seq_len=max_seq_len, policy=self.policy
                 )
-                if other_ex is None:
+                if other_ex_list is None:
                     self.dropped_truncated += 1
                     continue
 
@@ -574,7 +697,7 @@ class FarmerSFTDataset(Dataset):
             self.retained_ids.append(rec_id)
             assistant_sig = "\x1f".join(m["content"] for m in msgs if m.get("role") == "assistant")
             target_hasher.update(f"{rec_id}\x1e{assistant_sig}\n".encode("utf-8"))
-            self.examples.append(ex)
+            self.examples.extend(ex_list)
 
         self.targets_sha256 = target_hasher.hexdigest()
 
@@ -660,22 +783,29 @@ def _microbatch_window_size(batch_idx: int, total_batches: int, grad_accum: int)
     return min(grad_accum, total_batches - window_start)
 
 
-def build_gemma_lora_config(lora_r: int, lora_alpha: int) -> Any:
+def build_gemma_lora_config(lora_r: int, lora_alpha: int, model: Any = None) -> Any:
     """
     Build LoRA config restricted to language-model projections.
-    Excludes `vision_tower` so multimodal Gemma-3-4B-IT never gets dead SigLIP vision adapters.
+    Excludes `vision_tower` when present (e.g. multimodal Gemma-3-4B-IT) and omits `exclude_modules`
+    on text-only families (e.g. Qwen3-4B) to avoid unmatched-pattern warnings.
     """
     from peft import LoraConfig
 
-    return LoraConfig(
-        r=lora_r,
-        lora_alpha=lora_alpha,
-        target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
-        exclude_modules=".*vision_tower.*",
-        lora_dropout=0.05,
-        bias="none",
-        task_type="CAUSAL_LM",
-    )
+    has_vision = True
+    if model is not None and hasattr(model, "named_modules"):
+        has_vision = any("vision_tower" in name for name, _ in model.named_modules())
+
+    kwargs: Dict[str, Any] = {
+        "r": lora_r,
+        "lora_alpha": lora_alpha,
+        "target_modules": ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+        "lora_dropout": 0.05,
+        "bias": "none",
+        "task_type": "CAUSAL_LM",
+    }
+    if has_vision:
+        kwargs["exclude_modules"] = ".*vision_tower.*"
+    return LoraConfig(**kwargs)
 
 
 def _validate_split_records(
@@ -683,6 +813,7 @@ def _validate_split_records(
     expected_split: str,
     mode: str,
     gold_guard: Any = None,
+    input_field: Optional[str] = None,
 ) -> None:
     seen_ids: Set[str] = set()
     for i, rec in enumerate(records):
@@ -695,6 +826,14 @@ def _validate_split_records(
             if rec_id_str in seen_ids:
                 raise ValueError(f"Duplicate id={rec_id_str!r} inside {expected_split} split.")
             seen_ids.add(rec_id_str)
+
+        if input_field == "clean_text" and (
+            rec.get("relabelled_clarify") is True or rec.get("arm_view_only") == "noisy_asr"
+        ):
+            raise ValueError(
+                f"Refusing input_field='clean_text' on noisy-only / relabelled_clarify record "
+                f"in {expected_split} (id={rec_id!r})."
+            )
 
         if rec.get("partition") == "official_test" or rec.get("allow_p2_noise") is False:
             raise ValueError(
@@ -747,6 +886,19 @@ def _extract_atomic_mandi_pairs(records: Sequence[Dict[str, Any]]) -> Set[Tuple[
                 if c in BASE_CROP_PRICES and m in MANDI_OFFSETS:
                     pairs.add((c, m))
     return pairs
+
+
+def _extract_semantic_weather_keys(records: Sequence[Dict[str, Any]]) -> Set[Tuple[str, str]]:
+    keys: Set[Tuple[str, str]] = set()
+    for r in records:
+        tc = r.get("tool_call")
+        if not isinstance(tc, dict) or tc.get("intent") != "weather_forecast":
+            continue
+        dist = str(tc.get("district", "")).strip()
+        ev = str(tc.get("event") or "general").strip()
+        if dist:
+            keys.add((dist, ev))
+    return keys
 
 
 def _assert_train_val_disjoint(
@@ -822,6 +974,16 @@ def _assert_train_val_disjoint(
             f"(examples: {sorted(pair_overlap)[:3]})."
         )
 
+    # Codex B3: Semantic weather (district, event or 'general') disjointness across splits
+    tr_w = _extract_semantic_weather_keys(train_recs)
+    va_w = _extract_semantic_weather_keys(val_recs)
+    w_overlap = tr_w & va_w
+    if w_overlap:
+        raise ValueError(
+            f"Detected {len(w_overlap)} overlapping semantic weather (district, event) key(s) between train and val "
+            f"(examples: {sorted(w_overlap)[:3]})."
+        )
+
 
 def _load_gold_guard(gold_jsonl: Optional[str], required: bool) -> Any:
     """Fail-closed Gold-100 exclusion in production mode (Codex M10)."""
@@ -842,6 +1004,7 @@ def resolve_sft_records(
     train_jsonl: Optional[str],
     val_jsonl: Optional[str],
     gold_jsonl: Optional[str] = None,
+    input_field: Optional[str] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """
     Load disjoint train/val records with strict content-level cross-view leakage, provenance,
@@ -867,16 +1030,24 @@ def resolve_sft_records(
                 raise ValueError("--train-jsonl and --val-jsonl cannot point to the same file.")
             val_recs = load_jsonl(val_path)
             _assert_train_val_disjoint(all_train, val_recs)
-            _validate_split_records(all_train, expected_split="train", mode=mode, gold_guard=gold_guard)
-            _validate_split_records(val_recs, expected_split="val", mode=mode, gold_guard=gold_guard)
+            _validate_split_records(
+                all_train, expected_split="train", mode=mode, gold_guard=gold_guard, input_field=input_field
+            )
+            _validate_split_records(
+                val_recs, expected_split="val", mode=mode, gold_guard=gold_guard, input_field=input_field
+            )
             return all_train, val_recs
         if len(all_train) < 2:
             raise ValueError("Need at least 2 records in --train-jsonl to split disjoint validation.")
         val_n = min(len(all_train) - 1, max(1, len(all_train) // 10))
         tr_split, va_split = all_train[:-val_n], all_train[-val_n:]
         _assert_train_val_disjoint(tr_split, va_split)
-        _validate_split_records(tr_split, expected_split="train", mode=mode, gold_guard=gold_guard)
-        _validate_split_records(va_split, expected_split="val", mode=mode, gold_guard=gold_guard)
+        _validate_split_records(
+            tr_split, expected_split="train", mode=mode, gold_guard=gold_guard, input_field=input_field
+        )
+        _validate_split_records(
+            va_split, expected_split="val", mode=mode, gold_guard=gold_guard, input_field=input_field
+        )
         return tr_split, va_split
 
     # Built-in 20 farmer examples (16 train / 4 val) for fast zero-dependency dry runs
@@ -1053,8 +1224,15 @@ def train_sft(args: argparse.Namespace) -> Dict[str, Any]:
             "on MI300X/A100 use native BF16 (`--dtype bf16`)."
         )
 
+    model_revision = getattr(args, "model_revision", None)
+    if model_revision is not None:
+        model_revision = str(model_revision).strip() or None
+    rev_kwargs: Dict[str, Any] = {}
+    if model_revision and not Path(args.model_id).exists():
+        rev_kwargs["revision"] = model_revision
+
     print(
-        f"[env] mode={args.mode} | model={args.model_id} | device={device} | "
+        f"[env] mode={args.mode} | model={args.model_id}@{model_revision or 'HEAD'} | device={device} | "
         f"input_field={args.input_field} | max_seq_len={args.max_seq_len} | "
         f"base_dtype={base_dtype} | autocast={autocast_dtype}"
     )
@@ -1064,9 +1242,10 @@ def train_sft(args: argparse.Namespace) -> Dict[str, Any]:
         train_jsonl=args.train_jsonl,
         val_jsonl=args.val_jsonl,
         gold_jsonl=getattr(args, "gold_jsonl", None),
+        input_field=args.input_field,
     )
 
-    tokenizer = AutoTokenizer.from_pretrained(args.model_id)
+    tokenizer = AutoTokenizer.from_pretrained(args.model_id, **rev_kwargs)
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token_id = tokenizer.eos_token_id
 
@@ -1132,6 +1311,7 @@ def train_sft(args: argparse.Namespace) -> Dict[str, Any]:
         args.model_id,
         base_dtype,
         attn_implementation="sdpa",
+        **rev_kwargs,
     )
     model.config.use_cache = False
 
@@ -1142,7 +1322,7 @@ def train_sft(args: argparse.Namespace) -> Dict[str, Any]:
 
     lora_r = args.lora_r if args.lora_r is not None else (16 if args.mode == "dryrun" else 32)
     lora_alpha = args.lora_alpha if args.lora_alpha is not None else lora_r * 2
-    lora_cfg = build_gemma_lora_config(lora_r=lora_r, lora_alpha=lora_alpha)
+    lora_cfg = build_gemma_lora_config(lora_r=lora_r, lora_alpha=lora_alpha, model=model)
     model = get_peft_model(model, lora_cfg)
     for p in model.parameters():
         if p.requires_grad:
@@ -1347,13 +1527,25 @@ def train_sft(args: argparse.Namespace) -> Dict[str, Any]:
 
     payload: Dict[str, Any] = {
         "model_id": args.model_id,
+        "model_revision": model_revision,
         "mode": args.mode,
+        "seed": args.seed,
         "dataset_revision": getattr(args, "dataset_revision", None),
         "actual_base_dtype": str(base_dtype),
         "actual_autocast_dtype": str(autocast_dtype) if autocast_dtype else "fp32",
         "input_field": args.input_field,
         "max_seq_len": args.max_seq_len,
+        "epochs": epochs,
+        "batch_size": args.batch_size,
+        "grad_accum": args.grad_accum,
+        "lr": args.lr,
+        "weight_decay": args.weight_decay,
+        "warmup_ratio": args.warmup_ratio,
+        "max_grad_norm": args.max_grad_norm,
         "paired_eligibility_filter": require_paired_fit,
+        "non_final_assistant_per_turn_split": bool(train_ds.policy.non_final_assistant_differs),
+        "retained_train_dialogues": len(train_ds.retained_ids),
+        "retained_val_dialogues": len(val_ds.retained_ids),
         "retained_train_count": len(train_ds),
         "retained_val_count": len(val_ds),
         "dropped_train_count": train_ds.dropped_truncated,
@@ -1402,6 +1594,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     )
     parser.add_argument("--mode", choices=["dryrun", "lora_bf16"], default="dryrun")
     parser.add_argument("--model-id", default=DEFAULT_MODEL_ID)
+    parser.add_argument("--model-revision", default=None, help="Pinned 40-char HF base model commit SHA.")
     parser.add_argument("--train-jsonl", default=None)
     parser.add_argument("--val-jsonl", default=None)
     parser.add_argument("--gold-jsonl", default=None)

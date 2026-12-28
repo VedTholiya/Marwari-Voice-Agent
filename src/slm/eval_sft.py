@@ -3,7 +3,7 @@ Fast Batched Autoregressive Two-Step Evaluator & Counterfactual Grounding Probe 
 
 Evaluates any Gemma-3-4B checkpoint (`zero-shot base`, `Clean-SFT`, `Noisy-ASR-SFT`, or `P3b RL`)
 deterministically (`do_sample=False`, `num_beams=1`, `use_cache=True`, `model.eval()`) on:
-  - `val_clean` & `val_noisy` views (192 max Turn-1 tokens, 128 max Turn-2 tokens, matching runtime!)
+  - `val_clean` & `val_noisy` views (256 max Turn-1 tokens, 256 max Turn-2 tokens, matching runtime across Gemma & Qwen!)
   - Per-intent breakdown + semantic novel-vs-repeated tool-call breakdown (via `normalize_tool_call_for_eval`)
   - Stratified Counterfactual Tool-Value Perturbation Probe across all 4 action intents
   - Held-out Casual Marwari Greeting OOS probe (`CASUAL_OOS_HOLDOUT_GREETINGS`, 10 unseen greetings)
@@ -44,8 +44,8 @@ from src.slm.sft_gemma import (
     render_chat,
 )
 
-TURN1_MAX_NEW_TOKENS = 192
-TURN2_MAX_NEW_TOKENS = 128
+TURN1_MAX_NEW_TOKENS = 256
+TURN2_MAX_NEW_TOKENS = 256
 
 
 def _semantic_tool_call_key(tc: Dict[str, Any]) -> str:

@@ -32,6 +32,8 @@ wandb/
 data_cache/
 marwari_gold_eval_kit/audio/*
 !marwari_gold_eval_kit/audio/.gitkeep
+dev60_eval_kit/audio/*
+!dev60_eval_kit/audio/.gitkeep
 
 # Notebooks & OS
 .ipynb_checkpoints/

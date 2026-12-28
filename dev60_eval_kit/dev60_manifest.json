@@ -1,0 +1,29 @@
+{
+  "prompts_jsonl": "dev60_eval_kit/marwari_dev_60_prompts.jsonl",
+  "count": 60,
+  "seed": 42,
+  "source_dataset": "Ved-iitm/marwari-farmer-sft-5k@e01db5acc66405b684309ec7bbd44c844d580943",
+  "source_val_filename": "val.jsonl",
+  "source_train_filename": "train.jsonl",
+  "intents": {
+    "clarify": 4,
+    "crop_advisory": 9,
+    "govt_scheme": 13,
+    "mandi_price": 18,
+    "out_of_scope": 4,
+    "weather_forecast": 12
+  },
+  "difficulties": {
+    "ambiguous": 4,
+    "clean_core": 15,
+    "code_mixed": 13,
+    "dialect_heavy": 12,
+    "numeral_heavy": 12,
+    "refusal": 4
+  },
+  "gold_leakage_hits": 0,
+  "train_overlap_hits": 0,
+  "sha256": "a507d4adc9341d94b15824e5ca5f838060eda142bf84b65f73f98e53963e3397",
+  "canonical_items_sha256": "29b3a70b028cb18a4c8559b820a45e3477570d4290cbacfd7725b59410f0821b",
+  "local_recorder_cmd": ".venv/bin/python -m src.data.gold_recorder_app --jsonl dev60_eval_kit/marwari_dev_60_prompts.jsonl --repo Ved-iitm/marwari-farmer-voice-dev-60"
+}

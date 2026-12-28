@@ -125,8 +125,24 @@ def create_app(
     public_url: Optional[str] = None,
 ) -> FastAPI:
     store = GoldEvalStore(jsonl_path)
+    all_clips = store.list_clips("all")
+    # Two-way fail-closed guard (Codex M17): non-Gold cannot bind to Gold repo, AND ANY Gold clip cannot bind to Dev-60 repo!
+    if all_clips:
+        all_gold_ids = all(str(c["id"]).startswith("gold_") for c in all_clips)
+        any_gold_ids = any(str(c["id"]).startswith("gold_") for c in all_clips)
+        if repo == DEFAULT_REPO and not all_gold_ids:
+            raise ValueError(
+                f"Refusing to bind non-Gold prompts ({Path(jsonl_path).name}) to sealed Gold HF repo {DEFAULT_REPO!r}. "
+                "Pass a dedicated --repo (e.g. Ved-iitm/marwari-farmer-voice-dev-60)."
+            )
+        if any_gold_ids and "dev-60" in repo.lower():
+            raise ValueError(
+                f"Refusing to bind Gold-100 prompts ({Path(jsonl_path).name}) to Dev-60 HF repo {repo!r}."
+            )
+
     access = access_config or AccessConfig(require_auth=False)
     ui_html = UI_HTML_PATH.read_text(encoding="utf-8")
+    has_batch1_clips = any(c["slice"] in ("batch1_a", "batch1_b") for c in all_clips)
 
     app = FastAPI(title="Marwari Gold Eval Recording Studio", docs_url=None, redoc_url=None)
     app.state.store = store
@@ -183,7 +199,7 @@ def create_app(
             "role": session.role,
             "allowed_slice": session.allowed_slice,
             "locked_speaker": session.locked_speaker,
-            "default_slice": "batch1_a" if session.role == "admin" else session.allowed_slice,
+            "default_slice": ("batch1_a" if has_batch1_clips else "all") if session.role == "admin" else session.allowed_slice,
             "default_speaker": "spk_01" if session.role == "admin" else session.locked_speaker,
             "repo": app.state.repo,
             "public_url": app.state.public_url if session.role == "admin" else None,

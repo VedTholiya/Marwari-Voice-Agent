@@ -221,22 +221,22 @@ _SCHEME_HI: Dict[str, str] = {
 }
 
 _ISSUE_KEYWORDS: Dict[str, Tuple[str, ...]] = {
-    "blight": ("चरमा", "झुलसा", "ब्लाइट", "blight", "काला", "रोग"),
+    "blight": ("चरमा", "झुलसा", "ब्लाइट", "ब्लइट", "धब्बा", "काली", "blight", "काला", "रोग"),
     "aphids": ("चेपा", "चेपो", "माहू", "मोयला", "aphid", "कीड़ा", "कीट"),
-    "sowing_seed_rate": ("बुवाई", "बीज", "बीज दर", "बिरवाई", "बोवाई", "seed"),
-    "wilt": ("उकठा", "सुख", "सूख", "मुरझा", "wilt", "जड़"),
+    "sowing_seed_rate": ("बुवाई", "बोवणो", "बोने", "बीज", "बीज़", "बीजो", "बीजों", "बीज दर", "बिरवाई", "बोवाई", "seed"),
+    "wilt": ("उकठा", "विल्ट", "सुख", "सूख", "सूखण", "सूखा", "मुरझा", "मुरझाना", "wilt", "जड़"),
     "first_irrigation": ("पहली सिंचाई", "सिंचाई", "पाणी", "पानी", "irrigation", "सीआरआई"),
     "termites": ("दीमक", "उधई", "termite"),
     "frost_protection": ("पाळो", "पाळा", "पाला", "पाले", "ठंड", "सर्दी", "frost"),
-    "downy_mildew": ("जोगिया", "हरित बाली", "पीला", "mildew", "रोग"),
+    "downy_mildew": ("जोगिया", "हरित बाली", "डाउनी", "मिल्ड्यू", "पीला", "पीळो", "पीलापन", "mildew", "रोग"),
     "fertilizer": ("खाद", "यूरिया", "डीएपी", "उर्वरक", "dap", "urea", "fertilizer"),
-    "yellow_mosaic": ("पीला", "मोजेक", "चिट्का", "mosaic", "पत्ता"),
-    "variety": ("किस्म", "बीज", "वैरायटी", "variety"),
+    "yellow_mosaic": ("पीला", "पीळो", "पीलापन", "मोजेक", "चिट्का", "mosaic", "पत्ता"),
+    "variety": ("किस्म", "किस्मों", "किस्में", "किस्मां", "बीज", "वैरायटी", "variety"),
     "harvest_timing": ("कटाई", "लाणी", "पक", "फली", "harvest"),
     "drip_irrigation": ("ड्रिप", "बूंद", "टपक", "सिंचाई", "drip"),
     "pink_bollworm": ("गुलाबी", "सुंडी", "लट", "कीड़ा", "bollworm", "टिंडा"),
     "weeds": ("खरपतवार", "निराई", "गुड़ाई", "घास", "weed"),
-    "root_rot_unknown": ("जड़", "गलन", "रोग", "rot"),
+    "root_rot_unknown": ("जड़", "जड़ें", "गलन", "गल", "रोग", "rot"),
     "leaf_curl_rare": ("पत्ता", "मरोड़", "रोग", "curl"),
 }
 
@@ -282,9 +282,28 @@ _EXTRA_MANDI_INFLECTIONS: Dict[str, Tuple[str, ...]] = {
     "jodhpur": ("जोधपुर", "जोदपुर"),
 }
 
-_YESTERDAY_MARKERS = ("कल", "काल", "काले", "बीत", "पिछल", "पाछल", "yesterday")
-_TODAY_CONTRADICTION_MARKERS = ("बीते कल", "पिछले दिन", "पाछले दिन", "पाछला दिन", "कल रो", "कल का", "कल के", "yesterday")
+_YESTERDAY_MARKERS = ("कल", "काल", "काले", "बीते कल", "बीती रात", "पिछले दिन", "पाछले दिन", "yesterday")
+_LAST_WEEK_MARKERS = ("पिछले हफ्ते", "पिछले सप्ताह", "पाछले हफ्ते", "पाछले सप्ताह", "बीते हफ्ते", "बीते सप्ताह", "पिछले 7 दिन", "पिछले सात दिन", "last week")
+_FUTURE_WEEK_CONTRADICTIONS = ("अगले हफ्ते", "अगले सप्ताह", "आने वाले हफ्ते", "आने वाले सप्ताह", "आवण वाळा सप्ताह", "next week")
+_PRICE_MAX_MARKERS = ("अधिकतम", "ऊपर", "ऊपरी", "सबसे ज्यादा", "ज्यादा", "मैक्स", "max", "highest", "ऊंचा", "ऊंचो")
+_PRICE_MIN_MARKERS = ("न्यूनतम", "कम सूं कम", "कम से कम", "नीचे", "सबसे कम", "मिन", "min", "lowest", "नीचो")
+_UNLABELLED_MINMAX_CUES = (
+    "अधिकतम", "न्यूनतम", "मैक्स", "मिन", "highest", "lowest", "maximum", "minimum",
+    "सबसे ज्यादा", "सबसे कम", "ऊपर", "ऊपरी", "नीचे", "ऊंचा", "ऊंचो", "नीचो",
+)
+_TODAY_CONTRADICTION_MARKERS = (
+    "बीते कल", "पिछले दिन", "पाछले दिन", "पाछला दिन",
+    "कल रो", "कल का", "कल के", "काल रो", "काल का", "काल के", "काल री", "काल रा",
+    "yesterday",
+)
 _MSP_MARKERS = ("एमएसपी", "एम एस पी", "msp", "समर्थन मूल्य", "न्यूनतम समर्थन", "सरकारी भाव", "सरकारी रेट", "सरकारी खरीद")
+_EXPLICIT_WEATHER_HAZARD_WORDS = (
+    "बारिश", "बारिशां", "बारिशों", "मेह", "बरसात", "बूंदाबांदी", "पाळो", "पाळा", "पाला", "पाले", "शीतलहर",
+    "ठंड", "ठंडी", "सर्दी", "हवा", "हवावां", "हवाएं", "तेज हवा", "पवन",
+    "कोहरा", "कोहरो", "धुंध", "धुन्ध", "आंधी", "आंधियां", "तूफान", "धूलभरी", "ओळा", "ओला",
+    "ओलावृष्टि", "ओले", "मावठ", "मावट", "चेतावनी", "अलर्ट", "rain", "frost", "fog", "hail", "storm", "wind", "alert",
+)
+_WEATHER_HAZARD_PREFIXES = ("बारिश", "हवा", "आंधी", "ठंड", "कोहर", "ओला", "मावठ", "मावट")
 _DAY_NUM_WORDS = {
     2: ("2", "दो"),
     3: ("3", "तीन"),
@@ -309,7 +328,7 @@ _WEATHER_EVENT_KEYWORDS: Dict[str, Tuple[str, ...]] = {
     "fog": ("कोहरा", "कोहरो", "धुंध", "धुन्ध", "fog"),
     "wind": ("हवा", "तेज हवा", "आंधी", "पवन", "wind"),
     "dust_storm": ("आंधी", "धूल", "तूफान", "धूलभरी", "storm"),
-    "alert": ("चेतावनी", "अलर्ट", "मौसम", "alert", "खतरा"),
+    "alert": ("चेतावनी", "अलर्ट", "alert", "खतरा", "चेतावण", "मौसम खराब"),
     "hail": ("ओळा", "ओला", "ओलावृष्टि", "ओले", "hail"),
     "mavath_rain": ("मावठ", "मावट", "बारिश", "मेह", "बरसात"),
 }
@@ -328,6 +347,7 @@ _SCHEME_QUERY_KEYWORDS: Dict[str, Tuple[str, ...]] = {
     "deadline_hours": ("घंटा", "घंटे", "समय", "सीमा", "कित्ता", "कितने", "सूचना", "दिन"),
     "premium_rabi": ("रबी", "प्रीमियम", "किस्त", "परसेंट", "प्रतिशत"),
     "premium_kharif": ("खरीफ", "प्रीमियम", "किस्त", "परसेंट", "प्रतिशत"),
+    "premium_commercial": ("व्यावसायिक", "बागवानी", "कमर्शियल", "प्रीमियम", "परसेंट", "प्रतिशत"),
     "helpline": ("हेल्पलाइन", "नंबर", "टोल फ्री", "कॉल", "फोन", "helpline"),
     "subsidy": ("सब्सिडी", "अनुदान", "छूट", "सहायता", "मदद", "subsidy"),
     "eligibility": ("पात्रता", "पात्र", "नियम", "शर्त", "कौन", "जमीन", "हेक्टेयर"),
@@ -954,6 +974,15 @@ class DisjointSplitPartitioner:
             "train": weather_pairs[70:],
         }
 
+        # Disjoint district pool for event-omitted ("general") weather queries (fixes Codex B3!)
+        general_dists = list(all_districts)
+        rng.shuffle(general_dists)
+        self.weather_general_districts: Dict[str, List[str]] = {
+            "val": general_dists[:5],
+            "synth_test": general_dists[5:10],
+            "train": general_dists[10:],
+        }
+
         # Dynamic ownership registry for compound groups (compare_mandi, multi_crop, not_found)
         self.group_owner: Dict[str, str] = {}
         for sp, pairs in self.mandi_pairs.items():
@@ -962,6 +991,9 @@ class DisjointSplitPartitioner:
         for sp, pairs in self.weather_pairs.items():
             for d, ev in pairs:
                 self.group_owner[f"weather_{d}_{ev}"] = sp
+        for sp, dists in self.weather_general_districts.items():
+            for d in dists:
+                self.group_owner[f"weather_{d}_general"] = sp
 
     def register_existing(self, split_name: str, intent: str, group: str) -> None:
         if intent not in DISJOINT_GROUP_INTENTS:
@@ -990,12 +1022,14 @@ def _build_scenario_for_intent(
     partitioner: DisjointSplitPartitioner,
     rng: random.Random,
     allow_not_found: bool = True,
+    phrasing_profile: str = "v1",
 ) -> Tuple[str, str, Dict[str, Any], str]:
     """Return `(scenario_group, difficulty, tool_call, prompt_hint)` respecting split partitions."""
     all_crops = sorted(BASE_CROP_PRICES.keys())
     all_mandis = sorted(MANDI_OFFSETS.keys())
     all_schemes = sorted(SCHEME_TABLE.keys())
     all_advisories = sorted(ADVISORY_TABLE.keys())
+    is_v2 = phrasing_profile == "v2"
 
     if intent == "mandi_price":
         difficulty = rng.choices(
@@ -1033,11 +1067,18 @@ def _build_scenario_for_intent(
                             f"Ask today's price of {_CROP_HI[crop]} in {bad_mandi_hi} mandi (tool_result is not_found -> reply honestly that rate is unavailable; do NOT include any digits).",
                         )
 
-        style = rng.choices(
-            ["single", "compare_mandi", "multi_crop", "quantity", "msp"],
-            weights=[0.45, 0.15, 0.15, 0.15, 0.10],
-            k=1,
-        )[0]
+        if is_v2:
+            style = rng.choices(
+                ["single", "compare_mandi", "multi_crop", "quantity", "msp", "last_week", "min_max"],
+                weights=[0.30, 0.14, 0.12, 0.12, 0.10, 0.12, 0.10],
+                k=1,
+            )[0]
+        else:
+            style = rng.choices(
+                ["single", "compare_mandi", "multi_crop", "quantity", "msp"],
+                weights=[0.45, 0.15, 0.15, 0.15, 0.10],
+                k=1,
+            )[0]
         day = rng.choice(["today", "today", "today", "yesterday"])
 
         if style == "compare_mandi":
@@ -1070,7 +1111,7 @@ def _build_scenario_for_intent(
                     hint = f"Ask rates of both {_CROP_HI[crop]} and {_CROP_HI[crop2]} in {_MANDI_HI[mandi]} mandi ({day})."
                     return group, difficulty, call, hint
 
-        # Single / quantity / msp ALL share canonical `mandi_pair_{crop}_{mandi}` from pre-partitioned pool!
+        # Single / quantity / msp / last_week / min_max ALL share canonical `mandi_pair_{crop}_{mandi}`!
         if style == "msp":
             msp_pairs = [
                 (c, m) for c, m in partitioner.mandi_pairs[split_name]
@@ -1091,6 +1132,16 @@ def _build_scenario_for_intent(
 
         crop, mandi = rng.choice(partitioner.mandi_pairs[split_name])
         group = f"mandi_pair_{crop}_{mandi}"
+        if style == "last_week":
+            call = {"intent": "mandi_price", "crop": crop, "mandi": mandi, "period": "last_week"}
+            hint = f"Ask how {_CROP_HI[crop]} prices in {_MANDI_HI[mandi]} mandi moved over the last week (पिछले हफ्ते / सप्ताह, trend vs current rate)."
+            return group, difficulty, call, hint
+        if style == "min_max":
+            pt = rng.choice(["max", "min"])
+            pt_hi = "ऊपर / अधिकतम (max)" if pt == "max" else "कम सूं कम / न्यूनतम (min)"
+            call = {"intent": "mandi_price", "crop": crop, "mandi": mandi, "day": "today", "price_type": pt}
+            hint = f"Ask specifically for today's {pt_hi} auction rate of {_CROP_HI[crop]} in {_MANDI_HI[mandi]} mandi."
+            return group, difficulty, call, hint
         if style == "quantity":
             qty = rng.choice([4, 6, 8, 10, 12, 18, 25, 30])
             call = {"intent": "mandi_price", "crop": crop, "mandi": mandi, "day": "today", "quantity_qtl": qty}
@@ -1098,7 +1149,7 @@ def _build_scenario_for_intent(
             return group, "numeral_heavy", call, hint
 
         call = {"intent": "mandi_price", "crop": crop, "mandi": mandi, "day": day}
-        hint = f"Ask {day}'s {_CROP_HI[crop]} mandi price (or min/max/trend) in {_MANDI_HI[mandi]} mandi."
+        hint = f"Ask {day}'s standard/modal mandi price for {_CROP_HI[crop]} in {_MANDI_HI[mandi]} mandi (do NOT ask for min/max/MSP or last week)."
         return group, difficulty, call, hint
 
     if intent == "weather_forecast":
@@ -1122,16 +1173,28 @@ def _build_scenario_for_intent(
                         f"Ask weather in {bad_dist_hi} (tool_result is not_found -> reply honestly that forecast is unavailable; do NOT include any digits).",
                     )
 
-        dist, event = rng.choice(partitioner.weather_pairs[split_name])
-        group = f"weather_{dist}_{event}"
         day_choice = rng.choice(["today", "tomorrow", "tonight", "next_3_days", "next_5_days"])
-        if day_choice.startswith("next_"):
-            days_n = int(day_choice.split("_")[1])
-            call = {"intent": "weather_forecast", "district": dist, "days": days_n, "event": event}
-            hint = f"Ask about {event} forecast in {_MANDI_HI[dist]} district over the next {days_n} days."
+        omit_event = is_v2 and (rng.random() < 0.35) and bool(partitioner.weather_general_districts[split_name])
+        if omit_event:
+            dist = rng.choice(partitioner.weather_general_districts[split_name])
+            group = f"weather_{dist}_general"
+            if day_choice.startswith("next_"):
+                days_n = int(day_choice.split("_")[1])
+                call = {"intent": "weather_forecast", "district": dist, "days": days_n}
+                hint = f"Ask general weather/temperature condition (do NOT mention rain/frost/fog/wind/hail/alert) in {_MANDI_HI[dist]} district for the next {days_n} days."
+            else:
+                call = {"intent": "weather_forecast", "district": dist, "day": day_choice}
+                hint = f"Ask general weather/temperature condition (do NOT mention rain/frost/fog/wind/hail/alert) in {_MANDI_HI[dist]} district for {day_choice}."
         else:
-            call = {"intent": "weather_forecast", "district": dist, "day": day_choice, "event": event}
-            hint = f"Ask about {event} / temperature forecast in {_MANDI_HI[dist]} district for {day_choice}."
+            dist, event = rng.choice(partitioner.weather_pairs[split_name])
+            group = f"weather_{dist}_{event}"
+            if day_choice.startswith("next_"):
+                days_n = int(day_choice.split("_")[1])
+                call = {"intent": "weather_forecast", "district": dist, "days": days_n, "event": event}
+                hint = f"Ask about {event} forecast in {_MANDI_HI[dist]} district over the next {days_n} days."
+            else:
+                call = {"intent": "weather_forecast", "district": dist, "day": day_choice, "event": event}
+                hint = f"Ask about {event} / temperature forecast in {_MANDI_HI[dist]} district for {day_choice}."
         return group, difficulty, call, hint
 
     if intent == "govt_scheme":
@@ -1153,7 +1216,11 @@ def _build_scenario_for_intent(
         scheme = rng.choice(all_schemes)
         query_types = {
             "pm_kisan": ["status_check", "installment_amount", "ekyc", "aadhaar_seeding", "land_verification"],
-            "pmfby": ["claim_process", "deadline_hours", "premium_rabi", "premium_kharif", "helpline"],
+            "pmfby": (
+                ["claim_process", "deadline_hours", "premium_rabi", "premium_kharif", "premium_commercial", "helpline"]
+                if is_v2
+                else ["claim_process", "deadline_hours", "premium_rabi", "premium_kharif", "helpline"]
+            ),
             "tarbandi": ["subsidy", "eligibility", "apply"],
             "pm_kusum": ["subsidy", "farmer_share", "documents", "apply"],
             "kcc": ["interest_rate", "subvention", "apply"],
@@ -1172,6 +1239,19 @@ def _build_scenario_for_intent(
         q_type = rng.choice(query_types.get(scheme, ["general"]))
         call = {"intent": "govt_scheme", "scheme": scheme, "query": q_type}
         hint = f"Farmer asks about '{q_type}' under {_SCHEME_HI[scheme]}."
+        if is_v2 and rng.random() < 0.25:
+            if scheme in ("tarbandi", "diggi_subsidy", "farm_pond") and q_type == "eligibility":
+                land_v = rng.choice([1, 2, 3])
+                call["land_ha"] = land_v
+                hint = f"Farmer owns {land_v} hectares of land and asks if they qualify for '{q_type}' under {_SCHEME_HI[scheme]}."
+            elif scheme == "pm_kusum" and q_type in ("subsidy", "farmer_share"):
+                hp_v = rng.choice([3, 5])
+                call["hp"] = hp_v
+                hint = f"Farmer wants a {hp_v} HP solar pump and asks about '{q_type}' under {_SCHEME_HI[scheme]}."
+            elif scheme == "kcc" and q_type in ("interest_rate", "subvention"):
+                lakh_v = rng.choice([2, 3])
+                call["amount_lakh"] = lakh_v
+                hint = f"Farmer plans a {lakh_v} lakh rupee loan and asks about '{q_type}' under {_SCHEME_HI[scheme]}."
         return f"scheme_{scheme}_{q_type}", difficulty, call, hint
 
     if intent == "crop_advisory":
@@ -1194,6 +1274,10 @@ def _build_scenario_for_intent(
         crop, issue = rng.choice(all_advisories)
         call = {"intent": "crop_advisory", "crop": crop, "issue": issue}
         hint = f"Farmer asks practical agronomy advice for '{issue}' in {_CROP_HI.get(crop, crop)} crop."
+        if is_v2 and issue in ("first_irrigation", "weeds", "downy_mildew", "fertilizer") and rng.random() < 0.30:
+            age_d = rng.choice([18, 20, 22, 25, 30])
+            call["crop_age_days"] = age_d
+            hint = f"Farmer's {_CROP_HI.get(crop, crop)} crop is {age_d} days old; asks practical advice for '{issue}'."
         return f"advisory_{crop}_{issue}", difficulty, call, hint
 
     if intent == "clarify":
@@ -1234,7 +1318,7 @@ def _build_scenario_for_intent(
         call, group, hint = rng.choice(clarify_cases)
         return group, "ambiguous", call, hint
 
-    # out_of_scope (20 diverse everyday rural non-agriculture topics to prevent duplicate starvation)
+    # out_of_scope (20 diverse everyday rural non-agriculture topics; v2 adds natural Marwari greetings!)
     refusal_cases = [
         ("non_agriculture", "Farmer asks for today's India cricket match score or IPL result."),
         ("non_agriculture", "Farmer asks about upcoming Rajasthan election dates or political news."),
@@ -1257,6 +1341,15 @@ def _build_scenario_for_intent(
         ("entertainment", "Farmer asks which new Hindi movie is playing in the cinema hall."),
         ("banking_safety", "Farmer asks for help resetting an ATM PIN, UPI PIN, or sharing bank OTP."),
     ]
+    if is_v2:
+        refusal_cases.extend(
+            [
+                ("casual_greeting", "Farmer simply greets the assistant warmly in Marwari ('Ram Ram sa / Khamma Ghani, how are you?') with no farm query."),
+                ("casual_greeting", "Farmer asks who is speaking on the other end and makes brief friendly chitchat without any crop/mandi/weather/scheme question."),
+                ("casual_greeting", "Farmer says thank you and goodbye politely in Marwari after chatting, with no agriculture request."),
+                ("casual_greeting", "Farmer asks casual small talk about tea/family/how the day is going in rural Marwari."),
+            ]
+        )
     reason, hint = rng.choice(refusal_cases)
     call = {"intent": "out_of_scope", "reason": reason}
     return f"refusal_{reason}", "refusal", call, hint
@@ -1270,6 +1363,7 @@ def generate_scenario_blueprints_for_deficits(
     round_idx: int = 1,
     seq_start: int = 1,
     min_open_bucket: int = 16,
+    phrasing_profile: str = "v1",
 ) -> Tuple[List[ScenarioBlueprint], int]:
     """
     Generate scenario blueprints ONLY for `(split, intent)` pairs with positive deficit,
@@ -1295,6 +1389,7 @@ def generate_scenario_blueprints_for_deficits(
                     split_name=split_name,
                     partitioner=partitioner,
                     rng=rng,
+                    phrasing_profile=phrasing_profile,
                 )
                 tool_res = execute_tool_call(call) if intent in ACTION_INTENTS else None
                 split_bps.append(
@@ -1345,10 +1440,29 @@ def generate_scenario_blueprints(
 
 # ---- Gate 8: Query-to-Slot Alignment & Noisy Entity Recoverability ----
 
+def _has_bound_num_unit(clean_text: str, num_str: str, unit_words: Sequence[str], max_gap_chars: int = 8) -> bool:
+    """
+    Require `num_str` to be locally bound to one of `unit_words` without intervening digits or clause breaks
+    while preserving decimal points inside floats like `1.5` (fixes Codex M10: rejects `2 बीघा जमीन` for land_ha,
+    `5 सोलर पंप` for hp, `3 साल के 2 लाख` for amount_lakh=3, and `20 किलो खाद किस दिन` for crop_age_days=20!).
+    """
+    if num_str not in extract_numbers(clean_text):
+        return False
+    # Preserve decimal points between digits (normalize_devanagari strips '.' turning '1.5' into '1 5')!
+    txt_n = unicodedata.normalize("NFC", clean_text).translate(_DEVANAGARI_DIGITS).lower()
+    txt_n = re.sub(r"\s+", " ", txt_n).strip()
+    unit_alt = "|".join(re.escape(unicodedata.normalize("NFC", u).lower()) for u in unit_words)
+    n_esc = re.escape(num_str)
+    pat_after = rf"(?<!\d){n_esc}(?!\d)[^\d,?!।]{{0,{max_gap_chars}}}(?:{unit_alt})"
+    pat_before = rf"(?:{unit_alt})[^\d,?!।]{{0,{max_gap_chars}}}(?<!\d){n_esc}(?!\d)"
+    return bool(re.search(pat_after, txt_n) or re.search(pat_before, txt_n))
+
+
 def verify_query_matches_tool_call(
     clean_text: str,
     noisy_asr: str,
     tool_call: Dict[str, Any],
+    strict_unlabelled_cues: bool = True,
 ) -> Tuple[bool, Optional[str]]:
     """
     Verify that:
@@ -1390,15 +1504,41 @@ def verify_query_matches_tool_call(
             ):
                 return False, "clean_qty_wrong_unit"
         day_val = str(tool_call.get("day", "")).lower()
-        if day_val == "yesterday":
+        period_val = str(tool_call.get("period", "")).lower()
+        if period_val == "last_week":
+            if any(m in c_norm for m in _FUTURE_WEEK_CONTRADICTIONS):
+                return False, "clean_last_week_has_future_cue"
+            if not any(m in c_norm for m in _LAST_WEEK_MARKERS):
+                return False, "clean_missing_last_week_cue"
+        elif day_val == "yesterday":
+            if any(m in c_norm for m in _LAST_WEEK_MARKERS):
+                return False, "clean_yesterday_has_last_week_cue"
             if not any(m in c_norm for m in _YESTERDAY_MARKERS):
                 return False, "clean_missing_yesterday_cue"
         elif day_val == "today":
             if any(m in c_norm for m in _TODAY_CONTRADICTION_MARKERS):
                 return False, "clean_today_has_yesterday_cue"
-        if str(tool_call.get("price_type", "")).lower() == "msp":
+            if strict_unlabelled_cues and any(m in c_norm for m in _LAST_WEEK_MARKERS):
+                return False, "clean_unlabelled_last_week_cue"
+        pt_val = str(tool_call.get("price_type", "")).lower()
+        if pt_val == "msp":
             if not any(m in c_norm for m in _MSP_MARKERS):
                 return False, "clean_missing_msp_cue"
+        elif pt_val == "max":
+            if any(m in c_norm for m in _PRICE_MIN_MARKERS):
+                return False, "clean_price_max_contradiction_min"
+            if not any(m in c_norm for m in _PRICE_MAX_MARKERS):
+                return False, "clean_missing_price_max_cue"
+        elif pt_val == "min":
+            if any(m in c_norm for m in _PRICE_MAX_MARKERS):
+                return False, "clean_price_min_contradiction_max"
+            if not any(m in c_norm for m in _PRICE_MIN_MARKERS):
+                return False, "clean_missing_price_min_cue"
+        elif strict_unlabelled_cues:
+            if any(m in c_norm for m in _UNLABELLED_MINMAX_CUES):
+                return False, "clean_unlabelled_price_type_minmax"
+            if any(m in c_norm for m in _MSP_MARKERS):
+                return False, "clean_unlabelled_price_type_msp"
 
     elif intent == "weather_forecast":
         dists = [d.strip() for d in str(tool_call.get("district", "")).split(",") if d.strip()]
@@ -1426,6 +1566,17 @@ def verify_query_matches_tool_call(
             ev_kws = _WEATHER_EVENT_KEYWORDS.get(ev)
             if ev_kws and not any(kw in c_norm for kw in ev_kws):
                 return False, f"clean_missing_weather_event:{ev}"
+        else:
+            # Event intentionally omitted -> reject utterances mentioning specific or inflected hazards (Claude B2, Minor 1 / Codex M11)
+            has_exact_hz = any(
+                (hw in c_norm if " " in hw else f" {hw} " in f" {c_norm} ")
+                for hw in _EXPLICIT_WEATHER_HAZARD_WORDS
+            )
+            has_inflected_hz = any(
+                tok.startswith(pref) for tok in c_norm.split() for pref in _WEATHER_HAZARD_PREFIXES
+            )
+            if has_exact_hz or has_inflected_hz:
+                return False, "clean_unlabelled_weather_event"
 
     elif intent == "govt_scheme":
         schemes = [s.strip() for s in str(tool_call.get("scheme", "")).split(",") if s.strip()]
@@ -1438,6 +1589,18 @@ def verify_query_matches_tool_call(
         q_kws = _SCHEME_QUERY_KEYWORDS.get(q_val)
         if q_kws and not any(normalize_devanagari(kw) in c_norm for kw in q_kws):
             return False, f"clean_missing_scheme_query:{q_val}"
+        if tool_call.get("land_ha") is not None:
+            lv = str(int(tool_call["land_ha"])) if float(tool_call["land_ha"]).is_integer() else str(tool_call["land_ha"])
+            if not _has_bound_num_unit(clean_text, lv, ("हेक्टेयर", "हैक्टेयर", "हेक्टर", "hectare", "ha")):
+                return False, f"clean_missing_land_ha:{lv}"
+        if tool_call.get("hp") is not None:
+            hv = str(int(tool_call["hp"])) if float(tool_call["hp"]).is_integer() else str(tool_call["hp"])
+            if not _has_bound_num_unit(clean_text, hv, ("एचपी", "हॉर्स", "हार्स", "hp")):
+                return False, f"clean_missing_hp:{hv}"
+        if tool_call.get("amount_lakh") is not None:
+            av = str(int(tool_call["amount_lakh"])) if float(tool_call["amount_lakh"]).is_integer() else str(tool_call["amount_lakh"])
+            if not _has_bound_num_unit(clean_text, av, ("लाख", "lakh")):
+                return False, f"clean_missing_amount_lakh:{av}"
 
     elif intent == "crop_advisory":
         crops = [c.strip() for c in str(tool_call.get("crop", "")).split(",") if c.strip()]
@@ -1447,9 +1610,22 @@ def verify_query_matches_tool_call(
                 return False, f"clean_missing_crop:{crop}"
             required_entity_surfaces.append((f"crop:{crop}", surfaces))
         issue = str(tool_call.get("issue", "")).strip()
-        kws = _ISSUE_KEYWORDS.get(issue, (normalize_devanagari(issue),))
-        if not any(normalize_devanagari(kw) in c_norm for kw in kws if kw):
-            return False, f"clean_missing_issue:{issue}"
+        kws = tuple(normalize_devanagari(kw) for kw in _ISSUE_KEYWORDS.get(issue, (issue,)) if normalize_devanagari(kw))
+        specific_kws = tuple(k for k in kws if k not in ("रोग", "बीमारी", "समस्या", "दवाई")) or kws
+        if strict_unlabelled_cues:
+            # Token-boundary match required on P2-v2 so inflected substrings like पकण/सूखती/मुरझावण cannot crash Arm F (Claude R1)!
+            if not _surface_in_text(c_norm, specific_kws):
+                return False, f"clean_missing_issue:{issue}"
+            eff_issue_kws = specific_kws
+        else:
+            eff_issue_kws = specific_kws if any(kw in c_norm for kw in specific_kws) else kws
+            if not any(kw in c_norm for kw in eff_issue_kws):
+                return False, f"clean_missing_issue:{issue}"
+        required_entity_surfaces.append((f"issue:{issue}", eff_issue_kws))
+        if tool_call.get("crop_age_days") is not None:
+            cd = str(int(tool_call["crop_age_days"]))
+            if not _has_bound_num_unit(clean_text, cd, ("दिन", "दिनों", "रोज", "days"), max_gap_chars=6):
+                return False, f"clean_missing_crop_age_days:{cd}"
 
     elif intent == "clarify":
         missing = set(tool_call.get("missing") or [])
@@ -1504,9 +1680,32 @@ def verify_query_matches_tool_call(
 
 # ---- Teacher Prompt Construction & Validation ----
 
+_V2_PHRASING_REGISTERS: Tuple[Tuple[str, str], ...] = (
+    ("short_elliptical", "Very brief, terse natural farmer voice query (4 to 9 words), omitting polite fillers while keeping every required entity and numeral intact."),
+    ("colloquial_marwari", "Spoken western Rajasthan village Marwari with natural oral cadence, rhetorical particles, and authentic regional verbs."),
+    ("situational_farmer", "Conversational farmer context mentioning field/sale situation briefly before the core request (10 to 22 words)."),
+    ("paraphrase_natural", "Use natural rural farmer phrasing around the scheme/crop/weather topic (still naming the exact entity/scheme and numbers required by the tool call)."),
+    ("code_mixed_rural", "Natural Marwari/Hindi speech mixed with 1 or 2 everyday English words (rate, weather, subsidy, loan, spray, portal)."),
+)
+
+
+def _select_v2_register(bp: ScenarioBlueprint, rng: Optional[random.Random]) -> Tuple[str, str]:
+    """Avoid conflicting difficulty/register pairs (Codex m4: code_mixed_rural only for code_mixed difficulty!)."""
+    if bp.difficulty == "code_mixed":
+        pool = [r for r in _V2_PHRASING_REGISTERS if r[0] in ("code_mixed_rural", "colloquial_marwari")]
+    elif bp.difficulty == "numeral_heavy":
+        pool = [r for r in _V2_PHRASING_REGISTERS if r[0] not in ("short_elliptical", "code_mixed_rural")]
+    else:
+        pool = [r for r in _V2_PHRASING_REGISTERS if r[0] != "code_mixed_rural"]
+    return rng.choice(pool) if rng is not None else pool[0]
+
+
 def build_teacher_prompt(
     bp: ScenarioBlueprint,
     asr_exemplars: Sequence[Dict[str, str]],
+    phrasing_profile: str = "v1",
+    rng: Optional[random.Random] = None,
+    register_override: Optional[Tuple[str, str]] = None,
 ) -> str:
     """Build a compact, strict JSON-only generation prompt grounded in real P1 Whisper errors."""
     ex_lines = "\n".join(
@@ -1529,10 +1728,18 @@ def build_teacher_prompt(
         "refusal": "Natural Marwari farmer question outside agriculture (matches `reason`).",
     }.get(bp.difficulty, "Natural rural Marwari farmer speech.")
 
+    v2_register_line = ""
+    word_range_rule = "8 to 24 words"
+    if phrasing_profile == "v2":
+        reg_name, reg_desc = register_override if register_override is not None else _select_v2_register(bp, rng)
+        v2_register_line = f"Phrasing register (v2): {reg_name} ({reg_desc})\n"
+        word_range_rule = "4 to 24 words matching the requested phrasing register"
+
     return (
         "You are generating 1 realistic training dialogue for a Marwari Farmer Voice Assistant.\n"
         f"Intent: {bp.intent}\n"
         f"Difficulty style: {bp.difficulty} ({style_note})\n"
+        f"{v2_register_line}"
         f"Scenario: {bp.prompt_hint}\n"
         f"Fixed tool_call JSON: {tool_call_json}\n"
         f"Deterministic tool_result JSON: {tool_result_json}\n\n"
@@ -1541,7 +1748,7 @@ def build_teacher_prompt(
         "Output ONLY one valid JSON object with exactly 3 string keys:\n"
         '{"clean_text": "...", "noisy_asr": "...", "reply_text": "..."}\n'
         "Strict rules:\n"
-        "1. `clean_text`: natural spoken Marwari farmer question matching EVERY entity/slot in Fixed tool_call (8 to 24 words). For `clarify`, do NOT mention the missing slot(s).\n"
+        f"1. `clean_text`: natural spoken Marwari farmer question matching EVERY entity/slot in Fixed tool_call ({word_range_rule}). For `clarify`, do NOT mention the missing slot(s).\n"
         "2. `noisy_asr`: realistic Whisper ASR Devanagari transcript of `clean_text` with 1 to 4 phonetic, vowel-matra, or word-split errors (must differ from `clean_text` yet keep entities recoverable).\n"
         "3. `reply_text`: concise spoken Marwari/Hindi reply (8 to 35 words, strictly <40 words, plain text, NO markdown bullets/asterisks/newlines/XML tags). "
         "CRITICAL: Use ONLY standard digits (like 24500, 72, 1.5, 60; NEVER spell out numbers in words like पचास हजार) and ONLY state numbers/facts present in `tool_result` with matching units (never cite arrival_qtl or dates as prices; if status is not_found, state politely that data is unavailable with ZERO numbers).\n"
@@ -1706,6 +1913,14 @@ def validate_and_finalize_record(
     if not aligned:
         return None, f"query_slot_mismatch:{align_err}"
 
+    # Gate 8b (Claude R1): Ensure clean_text itself satisfies round2_noise token-level recoverability
+    # so Arm F (`build_realistic_vaani_noise_dataset`) can never crash on an accepted P2-v2 row!
+    from src.data.round2_noise import detect_destroyed_slots_all
+
+    d_cln, _s_cln, u_cln = detect_destroyed_slots_all(clean_text, clean_text, bp.tool_call)
+    if u_cln or d_cln:
+        return None, f"clean_unrecoverable_for_realistic_noise:{','.join(d_cln) or 'unsafe'}"
+
     # Gate 7: Construct canonical two-step paired record matching `sft_gemma.py`
     tool_call_text = f"<tool_call>{json.dumps(bp.tool_call, ensure_ascii=False, separators=(',', ':'))}</tool_call>"
     tool_result_text = (
@@ -1793,8 +2008,13 @@ class MockTeacherBackend:
             elif call.get("quantity_qtl") is not None:
                 qty = int(call["quantity_qtl"])
                 clean = f"{opener} म्हारे कने {qty} क्विंटल {c_his[0]} है, {m_his[0]} मंडी में {day_phrase} भाव {tail}?"
+            elif str(call.get("period", "")).lower() == "last_week":
+                clean = f"{opener} {m_his[0]} मंडी में {c_his[0]} रो पिछले हफ्ते रो भाव {tail}?"
             elif str(call.get("price_type", "")).lower() == "msp":
                 clean = f"{opener} {m_his[0]} मंडी में {c_his[0]} रो एमएसपी अर बाजार भाव {tail}?"
+            elif str(call.get("price_type", "")).lower() in ("min", "max"):
+                pt_w = "अधिकतम" if str(call.get("price_type", "")).lower() == "max" else "न्यूनतम"
+                clean = f"{opener} {m_his[0]} मंडी में {c_his[0]} रो आज रो {pt_w} भाव {tail}?"
             else:
                 clean = f"{opener} {m_his[0]} अनाज मंडी में {c_his[0]} रो {day_phrase} भाव कतरो है, {tail}?"
 
@@ -1814,15 +2034,23 @@ class MockTeacherBackend:
         if bp.intent == "weather_forecast":
             d_raw = str(call.get("district", "jodhpur")).split(",")[0]
             d_hi = _MANDI_HI.get(d_raw, _UNKNOWN_MANDIS.get(d_raw, d_raw))
-            ev_raw = str(call.get("event", "rain")).lower()
-            ev_hi = _WEATHER_EVENT_KEYWORDS.get(ev_raw, ("मौसम",))[0]
+            ev_raw = str(call.get("event") or "").lower().strip()
+            ev_hi = _WEATHER_EVENT_KEYWORDS.get(ev_raw, ("मौसम",))[0] if ev_raw else "मौसम"
             if call.get("days") is not None:
                 dn = int(call["days"])
-                clean = f"{opener} {d_hi} जिला में अगले {dn} दिन {ev_hi} अर मौसम रो हाल {tail}?"
+                clean = (
+                    f"{opener} {d_hi} जिला में अगले {dn} दिन {ev_hi} अर मौसम रो हाल {tail}?"
+                    if ev_raw
+                    else f"{opener} {d_hi} जिला में अगले {dn} दिन रो तापमान अर मौसम {tail}?"
+                )
             else:
                 w_day = str(call.get("day", "today")).lower()
                 day_hi = {"tomorrow": "कल", "tonight": "आज रात", "today": "आज"}.get(w_day, "आज")
-                clean = f"{opener} {d_hi} इलाका में {day_hi} {ev_hi} अर तापमान रो अनुमान {tail}?"
+                clean = (
+                    f"{opener} {d_hi} इलाका में {day_hi} {ev_hi} अर तापमान रो अनुमान {tail}?"
+                    if ev_raw
+                    else f"{opener} {d_hi} इलाका में {day_hi} रो तापमान अर मौसम {tail}?"
+                )
             if res.get("status") == "ok":
                 reply = (
                     f"{d_hi} में न्यूनतम तापमान {res['min_temp_c']} डिग्री अर अधिकतम {res['max_temp_c']} डिग्री रहसी, "
@@ -1846,6 +2074,7 @@ class MockTeacherBackend:
                 "deadline hours": "सूचना समय सीमा",
                 "premium rabi": "रबी प्रीमियम",
                 "premium kharif": "खरीफ प्रीमियम",
+                "premium commercial": "व्यावसायिक फसल प्रीमियम",
                 "helpline": "हेल्पलाइन नंबर",
                 "subsidy": "अनुदान प्रतिशत",
                 "eligibility": "पात्रता नियम",
@@ -1863,7 +2092,14 @@ class MockTeacherBackend:
                 "support": "किसान मदद",
             }
             q_hi = q_hi_map.get(q_label, "पूरी जानकारी")
-            clean = f"{opener} {mid_word} {s_hi} में {q_hi} बाबत {tail}?"
+            sit_clause = ""
+            if call.get("land_ha") is not None:
+                sit_clause = f"म्हारे कने {call['land_ha']} हेक्टेयर जमीन है, "
+            elif call.get("hp") is not None:
+                sit_clause = f"म्हाने {call['hp']} एचपी सोलर पंप खातिर "
+            elif call.get("amount_lakh") is not None:
+                sit_clause = f"म्हाने {call['amount_lakh']} लाख लोन खातिर "
+            clean = f"{opener} {mid_word} {sit_clause}{s_hi} में {q_hi} बाबत {tail}?"
             if res.get("status") != "ok":
                 reply = f"माफ करजो सा, {s_hi} री जानकारी अभी राजस्थान योजना सूची में उपलब्ध कोनी है।"
             elif "installment_inr" in res:
@@ -1881,7 +2117,8 @@ class MockTeacherBackend:
             c_hi = _CROP_HI.get(c_raw, c_raw)
             issue = str(call.get("issue", "blight"))
             issue_hi = _ISSUE_KEYWORDS.get(issue, (issue,))[0]
-            clean = f"{opener} {mid_word} म्हारी {c_hi} री फसल में {issue_hi} समस्या खातिर {tail}?"
+            age_clause = f"{call['crop_age_days']} दिन री " if call.get("crop_age_days") is not None else ""
+            clean = f"{opener} {mid_word} म्हारी {age_clause}{c_hi} री फसल में {issue_hi} समस्या खातिर {tail}?"
             if res.get("status") == "ok" and res.get("advisories"):
                 adv = res["advisories"][0]
                 if "days_after_sowing" in adv:
@@ -1930,7 +2167,9 @@ class MockTeacherBackend:
 
         # out_of_scope
         reason = str(call.get("reason", "non_agriculture"))
-        if reason == "medical_advice":
+        if reason == "casual_greeting":
+            clean = f"{opener} {mid_word} राम राम सा, घर परिवार में सब बढ़िया चाल रह्यो है के, {tail}?"
+        elif reason == "medical_advice":
             clean = f"{opener} {mid_word} म्हारे बुखार अर कमजोरी लाग रही है, कुणसी गोली खाऊं, {tail}?"
         elif reason == "banking_safety":
             clean = f"{opener} {mid_word} मेरो यूपीआई पिन बदळणो है अर ओटीपी मदद चाहिजे, {tail}?"
@@ -1962,6 +2201,7 @@ class VLLMTeacherBackend:
     def __init__(
         self,
         model_id: str = DEFAULT_TEACHER_MODEL,
+        model_revision: Optional[str] = None,
         tensor_parallel_size: int = 1,
         max_model_len: int = 4096,
         gpu_memory_utilization: float = 0.90,
@@ -1973,6 +2213,7 @@ class VLLMTeacherBackend:
         from vllm import LLM, SamplingParams
 
         self.model_id = model_id
+        self.model_revision = str(model_revision).strip() or None if model_revision else None
         self.max_model_len = max_model_len
         self.max_tokens = max_tokens
         self.temperature = temperature
@@ -1989,6 +2230,9 @@ class VLLMTeacherBackend:
             "gpu_memory_utilization": gpu_memory_utilization,
             "trust_remote_code": False,
         }
+        if self.model_revision and not Path(model_id).exists():
+            llm_kwargs["revision"] = self.model_revision
+            llm_kwargs["tokenizer_revision"] = self.model_revision
         try:
             sig = inspect.signature(LLM.__init__)
             if "limit_mm_per_prompt" in sig.parameters or any(
@@ -2028,7 +2272,10 @@ class VLLMTeacherBackend:
             try:
                 from transformers import AutoProcessor
 
-                candidates.append(AutoProcessor.from_pretrained(model_id))
+                proc_kw: Dict[str, Any] = {}
+                if self.model_revision and not Path(model_id).exists():
+                    proc_kw["revision"] = self.model_revision
+                candidates.append(AutoProcessor.from_pretrained(model_id, **proc_kw))
             except Exception:
                 pass
 
@@ -2210,8 +2457,24 @@ def run_synth_pipeline(args: argparse.Namespace) -> Dict[str, Any]:
     if args.push_to_hub:
         verify_dataset_hub_write_access(args.hub_repo, private=not args.public_hub)
 
-    # 1. Load held-out Gold-100 zero-leakage guard (100 distinct non-empty prompts)
+    # 1. Load held-out Gold-100 zero-leakage guard (+ optional extra exclusion JSONL such as frozen Dev-60!)
     gold_guard = GoldLeakageGuard.from_jsonl(args.gold_jsonl)
+    extra_guard: Optional[GoldLeakageGuard] = None
+    extra_excl_sha256: Optional[str] = None
+    extra_excl_count = 0
+    extra_excl_path = getattr(args, "extra_exclude_jsonl", None)
+    if extra_excl_path:
+        excl_p = Path(extra_excl_path)
+        if not excl_p.exists():
+            raise FileNotFoundError(f"--extra-exclude-jsonl not found: {excl_p}")
+        extra_excl_sha256 = _file_sha256(excl_p)
+        excl_rows = _load_existing_jsonl(excl_p)
+        excl_prompts = [str(r.get("transcript_marwari") or r.get("clean_text") or "").strip() for r in excl_rows]
+        excl_prompts = [p for p in excl_prompts if p]
+        if not excl_prompts:
+            raise ValueError(f"--extra-exclude-jsonl {extra_excl_path} contained zero prompts.")
+        extra_excl_count = len(set(excl_prompts))
+        extra_guard = GoldLeakageGuard(excl_prompts, min_distinct_prompts=extra_excl_count)
 
     # 2. Load Phase P1 validation ASR error model (pin exact HF revision when downloading)
     p1_source_rev: Optional[str] = None
@@ -2237,11 +2500,14 @@ def run_synth_pipeline(args: argparse.Namespace) -> Dict[str, Any]:
     print(f"[p2] Real ASR error profile: {json.dumps(asr_model.stats, ensure_ascii=False)}")
 
     # 3. Initialize teacher backend
+    model_revision = getattr(args, "model_revision", None)
+    model_revision = str(model_revision).strip() or None if model_revision else None
     if args.backend == "mock":
         backend: Any = MockTeacherBackend(asr_model=asr_model, seed=args.seed)
     elif args.backend == "vllm":
         backend = VLLMTeacherBackend(
             model_id=args.model_id,
+            model_revision=model_revision,
             tensor_parallel_size=args.tensor_parallel_size,
             max_model_len=args.max_model_len,
             gpu_memory_utilization=args.gpu_memory_utilization,
@@ -2259,9 +2525,13 @@ def run_synth_pipeline(args: argparse.Namespace) -> Dict[str, Any]:
     }
     partitioner = DisjointSplitPartitioner(seed=args.seed)
 
+    phrasing_profile = str(getattr(args, "phrasing_profile", "v1"))
     config_sig_payload = {
         "backend": args.backend,
         "teacher_model": args.model_id if args.backend == "vllm" else "mock_offline",
+        "teacher_model_revision": model_revision if args.backend == "vllm" else None,
+        "phrasing_profile": phrasing_profile,
+        "extra_exclude_sha256": extra_excl_sha256,
         "seed": args.seed,
         "targets": targets,
         "asr_source_sha256": asr_model.stats.get("source_sha256"),
@@ -2282,6 +2552,8 @@ def run_synth_pipeline(args: argparse.Namespace) -> Dict[str, Any]:
     seen_cross_split_ngrams: Dict[str, List[Set[str]]] = {"train": [], "val": [], "synth_test": []}
 
     rejection_counts: Counter[str] = Counter()
+    register_generated: Counter[str] = Counter()
+    register_accepted: Counter[str] = Counter()
     total_generated = 0
     total_evaluated = 0
     next_seq = 1
@@ -2310,6 +2582,10 @@ def run_synth_pipeline(args: argparse.Namespace) -> Dict[str, Any]:
                 rec_id = str(rec["id"])
                 if rec_id in seen_ids:
                     raise RuntimeError(f"Corrupt checkpoint: duplicate id={rec_id!r} on resume.")
+                if extra_guard is not None and (
+                    extra_guard.check(rec["clean_text"])[0] or extra_guard.check(rec["noisy_asr"])[0]
+                ):
+                    raise RuntimeError(f"Corrupt checkpoint: resumed row {rec_id!r} violates --extra-exclude-jsonl guard!")
                 # Advance monotonic next_seq past any numeric suffix in loaded IDs
                 m_seq = re.search(r"(\d+)$", rec_id)
                 if m_seq:
@@ -2372,6 +2648,7 @@ def run_synth_pipeline(args: argparse.Namespace) -> Dict[str, Any]:
             round_idx=round_idx,
             seq_start=next_seq,
             min_open_bucket=min_bucket,
+            phrasing_profile=phrasing_profile,
         )
 
         print(
@@ -2388,9 +2665,18 @@ def run_synth_pipeline(args: argparse.Namespace) -> Dict[str, Any]:
             if not active_chunk:
                 continue
 
+            chunk_registers: List[Optional[Tuple[str, str]]] = [
+                _select_v2_register(bp, rng) if phrasing_profile == "v2" else None for bp in active_chunk
+            ]
             prompts = [
-                build_teacher_prompt(bp, asr_model.sample_exemplars(args.num_exemplars, rng))
-                for bp in active_chunk
+                build_teacher_prompt(
+                    bp,
+                    asr_model.sample_exemplars(args.num_exemplars, rng),
+                    phrasing_profile=phrasing_profile,
+                    rng=rng,
+                    register_override=reg_pair,
+                )
+                for bp, reg_pair in zip(active_chunk, chunk_registers)
             ]
             raw_outputs = backend.generate_batch(active_chunk, prompts)
             if len(raw_outputs) != len(active_chunk):
@@ -2399,7 +2685,9 @@ def run_synth_pipeline(args: argparse.Namespace) -> Dict[str, Any]:
                 )
             total_generated += len(raw_outputs)
 
-            for bp, raw_item in zip(active_chunk, raw_outputs):
+            for bp, reg_pair, raw_item in zip(active_chunk, chunk_registers, raw_outputs):
+                reg_name = reg_pair[0] if reg_pair is not None else "v1_default"
+                register_generated[reg_name] += 1
                 if isinstance(raw_item, tuple):
                     raw_out, finish_reason = raw_item
                 else:
@@ -2424,6 +2712,9 @@ def run_synth_pipeline(args: argparse.Namespace) -> Dict[str, Any]:
                 )
                 if rec is None:
                     rejection_counts[status] += 1
+                    continue
+                if extra_guard is not None and (extra_guard.check(rec["clean_text"])[0] or extra_guard.check(rec["noisy_asr"])[0]):
+                    rejection_counts["extra_dev_leakage_rejected"] += 1
                     continue
 
                 c_norm = normalize_devanagari(rec["clean_text"])
@@ -2454,12 +2745,15 @@ def run_synth_pipeline(args: argparse.Namespace) -> Dict[str, Any]:
                     rejection_counts["cross_split_near_duplicate"] += 1
                     continue
 
+                rec["phrasing_profile"] = phrasing_profile
+                rec["phrasing_register"] = reg_name
                 seen_ids.add(str(rec["id"]))
                 seen_all_texts.add(c_norm)
                 seen_all_texts.add(n_norm)
                 seen_cross_split_ngrams[bp.split].append(cand_ng)
                 accepted[bp.split].append(rec)
                 accepted_by_intent[bp.split][bp.intent] += 1
+                register_accepted[reg_name] += 1
                 round_added += 1
 
             _checkpoint_all()
@@ -2509,6 +2803,8 @@ def run_synth_pipeline(args: argparse.Namespace) -> Dict[str, Any]:
         "complete": len(shortfalls) == 0,
         "backend": args.backend,
         "teacher_model": args.model_id if args.backend == "vllm" else "mock_offline",
+        "teacher_model_revision": model_revision if args.backend == "vllm" else None,
+        "phrasing_profile": phrasing_profile,
         "seed": args.seed,
         "elapsed_minutes": round((time.time() - t0) / 60.0, 2),
         "targets": targets,
@@ -2521,6 +2817,14 @@ def run_synth_pipeline(args: argparse.Namespace) -> Dict[str, Any]:
         "acceptance_rate": round(total_accepted / max(1, total_evaluated), 4),
         "overall_yield_rate": round(total_accepted / max(1, total_generated), 4),
         "rejection_counts": dict(rejection_counts.most_common()),
+        "by_register": {
+            reg: {
+                "generated": int(register_generated[reg]),
+                "accepted": int(register_accepted[reg]),
+                "yield_rate": round(register_accepted[reg] / float(max(1, register_generated[reg])), 4),
+            }
+            for reg in sorted(set(register_generated.keys()) | set(register_accepted.keys()))
+        },
         "by_intent": {
             split_name: dict(sorted(Counter(r["intent"] for r in rows).items()))
             for split_name, rows in accepted.items()
@@ -2531,6 +2835,17 @@ def run_synth_pipeline(args: argparse.Namespace) -> Dict[str, Any]:
         "disjoint_group_intents": sorted(DISJOINT_GROUP_INTENTS),
         "shared_domain_intents": sorted(SHARED_DOMAIN_INTENTS),
         "gold_leakage_checked_prompts": len(gold_guard.norm_prompts),
+        "extra_exclude_sha256": extra_excl_sha256,
+        "extra_exclude_checked_prompts": extra_excl_count,
+        "v2_slot_counts": {
+            "mandi_price_min_max": sum(1 for r in all_rows if r["tool_call"].get("price_type") in ("min", "max")),
+            "mandi_price_last_week": sum(1 for r in all_rows if r["tool_call"].get("period") == "last_week"),
+            "weather_event_omitted": sum(1 for r in all_rows if r["intent"] == "weather_forecast" and "event" not in r["tool_call"]),
+            "govt_scheme_land_ha": sum(1 for r in all_rows if "land_ha" in r["tool_call"]),
+            "govt_scheme_hp": sum(1 for r in all_rows if "hp" in r["tool_call"]),
+            "govt_scheme_amount_lakh": sum(1 for r in all_rows if "amount_lakh" in r["tool_call"]),
+            "crop_advisory_crop_age_days": sum(1 for r in all_rows if "crop_age_days" in r["tool_call"]),
+        },
         "gold_slot_overlap_count": gold_slot_overlaps,
         "asr_error_profile": asr_model.stats,
     }
@@ -2575,6 +2890,19 @@ def run_synth_pipeline(args: argparse.Namespace) -> Dict[str, Any]:
                             pairs_k.add((c, m))
         split_atomic_mandi[k] = pairs_k
 
+    # Reconstruct semantic weather keys `(district, event or 'general')` alongside atomic mandi pairs (Codex B3!)
+    split_weather_keys: Dict[str, Set[Tuple[str, str]]] = {}
+    for k, rows in accepted.items():
+        w_keys: Set[Tuple[str, str]] = set()
+        for r in rows:
+            tc = r.get("tool_call") or {}
+            if tc.get("intent") == "weather_forecast":
+                d_str = str(tc.get("district", "")).strip()
+                ev_str = str(tc.get("event") or "general").strip()
+                if d_str:
+                    w_keys.add((d_str, ev_str))
+        split_weather_keys[k] = w_keys
+
     for a, b in (("train", "val"), ("train", "synth_test"), ("val", "synth_test")):
         if not split_all_texts[a].isdisjoint(split_all_texts[b]):
             raise RuntimeError(f"Cross-split clean/noisy text overlap detected between {a} and {b}!")
@@ -2584,6 +2912,9 @@ def run_synth_pipeline(args: argparse.Namespace) -> Dict[str, Any]:
         if not split_atomic_mandi[a].isdisjoint(split_atomic_mandi[b]):
             overlap_p = sorted(split_atomic_mandi[a] & split_atomic_mandi[b])[:5]
             raise RuntimeError(f"Cross-split atomic (crop, mandi) pair overlap between {a} and {b}: {overlap_p}")
+        if not split_weather_keys[a].isdisjoint(split_weather_keys[b]):
+            overlap_w = sorted(split_weather_keys[a] & split_weather_keys[b])[:5]
+            raise RuntimeError(f"Cross-split semantic weather (district, event) overlap between {a} and {b}: {overlap_w}")
 
     for r in all_rows:
         bad_c, rc_reason = gold_guard.check(r["clean_text"])
@@ -2592,6 +2923,13 @@ def run_synth_pipeline(args: argparse.Namespace) -> Dict[str, Any]:
             raise RuntimeError(
                 f"Final Gold-100 leakage gate triggered on {r['id']}: clean={rc_reason}, noisy={rn_reason}"
             )
+        if extra_guard is not None:
+            ec, ec_reason = extra_guard.check(r["clean_text"])
+            en, en_reason = extra_guard.check(r["noisy_asr"])
+            if ec or en:
+                raise RuntimeError(
+                    f"Final extra-exclude (Dev-60) leakage gate triggered on {r['id']}: clean={ec_reason}, noisy={en_reason}"
+                )
 
     train_path = out_dir / "train.jsonl"
     val_path = out_dir / "val.jsonl"
@@ -2606,6 +2944,8 @@ def run_synth_pipeline(args: argparse.Namespace) -> Dict[str, Any]:
         },
         "counts": report["counts"],
         "teacher_model": report["teacher_model"],
+        "teacher_model_revision": report["teacher_model_revision"],
+        "phrasing_profile": phrasing_profile,
         "seed": args.seed,
     }
     manifest_path = out_dir / "artifact_manifest.json"
@@ -2634,11 +2974,23 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         description="Generate Phase P2 paired Clean + Noisy-ASR Marwari farmer dialogues."
     )
     parser.add_argument("--backend", choices=["mock", "vllm"], default="vllm")
+    parser.add_argument(
+        "--phrasing-profile",
+        choices=["v1", "v2"],
+        default="v1",
+        help="Scenario/phrasing diversity profile (`v1` original P2; `v2` broader schema + 5-register phrasing).",
+    )
     parser.add_argument("--model-id", default=DEFAULT_TEACHER_MODEL)
+    parser.add_argument("--model-revision", default=None, help="Pinned 40-char HF teacher model commit SHA.")
     parser.add_argument("--asr-errors-jsonl", default=None, help="Local heldout_val_asr_errors.jsonl path.")
     parser.add_argument("--asr-error-repo", default=DEFAULT_ASR_ERROR_REPO)
     parser.add_argument("--asr-error-file", default=DEFAULT_ASR_ERROR_FILE)
     parser.add_argument("--gold-jsonl", default=str(DEFAULT_GOLD_JSONL))
+    parser.add_argument(
+        "--extra-exclude-jsonl",
+        default=None,
+        help="Optional extra prompt JSONL (e.g., frozen Dev-60) excluded via leakage guard.",
+    )
     parser.add_argument("--n-train", type=int, default=4500)
     parser.add_argument("--n-val", type=int, default=500)
     parser.add_argument("--n-synth-test", type=int, default=500)

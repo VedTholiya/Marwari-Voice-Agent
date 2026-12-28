@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
+import inspect
 import json
 import random
 import re
@@ -29,13 +31,14 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 
-from src.demo.agent_pipeline import extract_reply_tag, parse_tool_call_tag
+from src.demo.agent_pipeline import extract_reply_tag, format_tool_call_tag, parse_tool_call_tag
 from src.evals.run_eval_suite import (
     _assert_unique_and_aligned,
     evaluate_slm_arm_on_records,
     paired_bootstrap_ci,
 )
-from src.evals.tools_mock import ACTION_INTENTS, execute_tool_call
+from src.evals.tools_mock import ACTION_INTENTS, ALL_INTENTS, execute_tool_call
+from src.slm.eval_sft import TURN1_MAX_NEW_TOKENS, TURN2_MAX_NEW_TOKENS
 from src.slm.sft_gemma import TWO_STEP_SYSTEM_PROMPT, load_jsonl, render_chat, resolve_chat_template_policy
 
 DEFAULT_JUDGE_MODEL = "Qwen/Qwen2.5-72B-Instruct"
@@ -97,18 +100,212 @@ JUDGE_SYSTEM_PROMPT = (
     "}"
 )
 
-# Full P2 training slot schema + 6 Gold-disjoint few-shot examples (1 per locked intent) for `qwen72b_fewshot_ref` (Claude B3 / N2)
+# Full P2 training slot schema + 6 Gold-disjoint few-shot examples (1 per locked intent) for `qwen72b_fewshot_ref`
+# Strictly synced with `src/evals/tools_mock.py` (all 15 ADVISORY_TABLE issues, weather event, pmfby premium_commercial).
 FEWSHOT_SCHEMA_ADDENDUM = (
     "\nExact flat JSON slot schema by intent (use ONLY applicable slots):\n"
-    "- mandi_price: {\"intent\":\"mandi_price\",\"crop\":\"<canonical_crop_csv>\",\"mandi\":\"<canonical_mandi_csv>\",\"day\":\"today|yesterday\",\"period\":\"last_week\",\"price_type\":\"msp|modal|min|max\",\"quantity_qtl\":<num>}\n"
-    "  (Omit day when period is used; omit optional price_type/quantity_qtl unless asked.)\n"
-    "- weather_forecast: {\"intent\":\"weather_forecast\",\"district\":\"<canonical_district>\",\"day\":\"today|tomorrow|tonight\"} OR {\"intent\":\"weather_forecast\",\"district\":\"<canonical_district>\",\"days\":<int e.g. 3 or 5>}\n"
-    "  (Use `days` integer for multi-day forecasts without `day`; do not use `next_3_days`.)\n"
-    "- govt_scheme: {\"intent\":\"govt_scheme\",\"scheme\":\"pm_kisan|pmfby|pm_kusum|tarbandi|kcc|diggi_subsidy|farm_pond|cm_kisan_raj|gopal_credit_card|micro_irrigation|pashudhan_bima|pkvy|polyhouse_subsidy|raj_kisan_sathi|soil_health_card|kisan_kalyan_kosh\",\"query\":\"amount|installment_amount|ekyc|aadhaar_seeding|land_verification|status_check|subsidy|farmer_share|premium_rabi|premium_kharif|claim_process|deadline_hours|helpline|apply|eligibility|interest_rate|subvention|loan_limit|machinery_subsidy|documents|fee|where|assistance|support\"}\n"
-    "- crop_advisory: {\"intent\":\"crop_advisory\",\"crop\":\"<canonical_crop>\",\"issue\":\"blight|aphids|sowing_seed_rate|wilt|first_irrigation|termites|frost_protection|fertilizer|harvest_timing|irrigation|pest_control|seed_treatment|weed_control|storage\"}\n"
-    "- clarify (1 turn): {\"intent\":\"clarify\",\"missing\":[\"crop\"|\"mandi\"|\"district\"|\"scheme\"|\"issue\"] , optional known slots e.g. \"crop\"/\"mandi\"/\"district\"/\"scheme\"/\"issue\"}\n"
+    "- mandi_price: {\"intent\":\"mandi_price\",\"crop\":\"<canonical_crop_csv>\",\"mandi\":\"<canonical_mandi_csv>\",\"day\":\"today|yesterday\",\"period\":\"last_week\",\"price_type\":\"msp|modal|min|max\",\"quantity_qtl\":<num>,\"quantity_bags\":<num>,\"season\":\"rabi|kharif\",\"threshold\":<num>,\"threshold_kg\":<num>}\n"
+    "  (Always include `mandi` when asked, omit `mandi` only for national MSP queries without a mandi; omit `day` when `period` is used; omit optional slots unless asked.)\n"
+    "- weather_forecast: {\"intent\":\"weather_forecast\",\"district\":\"<canonical_district>\",\"day\":\"today|tomorrow|tonight|today_evening\",\"event\":\"rain|frost|heatwave|hail|dust_storm|fog|wind|alert|mavath_rain\"} OR {\"intent\":\"weather_forecast\",\"district\":\"<canonical_district>\",\"days\":<int e.g. 3 or 5>,\"event\":\"...\"}\n"
+    "  (Omit `event` for general forecasts; use `days` integer without `day` for multi-day forecasts.)\n"
+    "- govt_scheme: {\"intent\":\"govt_scheme\",\"scheme\":\"pm_kisan|pmfby|pm_kusum|tarbandi|kcc|diggi_subsidy|farm_pond|cm_kisan_raj|gopal_credit_card|micro_irrigation|pashudhan_bima|pkvy|polyhouse_subsidy|raj_kisan_sathi|soil_health_card|kisan_kalyan_kosh\",\"query\":\"amount|installment_amount|ekyc|aadhaar_seeding|land_verification|status_check|subsidy|farmer_share|premium_rabi|premium_kharif|premium_commercial|claim_process|deadline_hours|helpline|apply|eligibility|interest_rate|subvention|loan_limit|machinery_subsidy|documents|fee|where|assistance|support\",\"land_ha\":<num>,\"hp\":<num>,\"amount_lakh\":<num>}\n"
+    "- crop_advisory: {\"intent\":\"crop_advisory\",\"crop\":\"<canonical_crop>\",\"issue\":\"blight|aphids|sowing_seed_rate|wilt|first_irrigation|termites|frost_protection|downy_mildew|fertilizer|yellow_mosaic|variety|harvest_timing|drip_irrigation|pink_bollworm|weeds\",\"crop_age_days\":<int>}\n"
+    "- clarify (1 turn): {\"intent\":\"clarify\",\"missing\":[\"crop\"|\"mandi\"|\"district\"|\"scheme\"|\"issue\"|\"day\"|\"quantity_qtl\"], optional known slots e.g. \"crop\"/\"mandi\"/\"district\"/\"scheme\"/\"issue\"}\n"
     "- out_of_scope (1 turn): {\"intent\":\"out_of_scope\",\"reason\":\"<short_reason>\"}\n"
     "Output ONLY <tool_call>{...}</tool_call> in Turn 1 for action intents, and ONLY <reply>...</reply> in Turn 2 (<40 words, Devanagari, standard digits, zero markdown)."
+)
+
+FEWSHOT_JSON_FORMAT_ADDENDUM = (
+    "\nSTRICT STRUCTURED JSON OUTPUT FORMAT:\n"
+    "- Turn 1 for action intents (mandi_price, weather_forecast, govt_scheme, crop_advisory): return ONLY {\"tool_call\": {...}} (NO reply key yet).\n"
+    "- Turn 1 for clarify or out_of_scope: return ONLY {\"tool_call\": {...}, \"reply\": \"<concise spoken Marwari Devanagari reply, <40 words, standard digits, no markdown>\"}.\n"
+    "- Turn 2 (after <tool_result>): return ONLY {\"reply\": \"<concise spoken Marwari Devanagari reply using ONLY numbers from tool_result, <40 words, standard digits, no markdown>\"}."
+)
+
+# Strict intent-conditioned JSON Schemas for vLLM `StructuredOutputsParams(json=...)`
+# (proven 100% reliable on MI300X ROCm vLLM 0.29.0 in Round-1 P4b; forbids invalid JSON,
+# wrapper keys, illegal slots, premature Turn-1 action replies, and missing clarify/OOS replies).
+FEWSHOT_TURN1_JSON_SCHEMA: Dict[str, Any] = {
+    "anyOf": [
+        {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["tool_call"],
+            "properties": {
+                "tool_call": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["intent", "crop"],
+                    "properties": {
+                        "intent": {"const": "mandi_price"},
+                        "crop": {"type": "string", "minLength": 2, "maxLength": 64},
+                        "mandi": {"type": "string", "minLength": 2, "maxLength": 64},
+                        "day": {"type": "string", "enum": ["today", "yesterday"]},
+                        "period": {"type": "string", "enum": ["last_week"]},
+                        "price_type": {"type": "string", "enum": ["msp", "modal", "min", "max"]},
+                        "quantity_qtl": {"type": "number"},
+                        "quantity_bags": {"type": "number"},
+                        "season": {"type": "string", "enum": ["rabi", "kharif"]},
+                        "threshold": {"type": "number"},
+                        "threshold_kg": {"type": "number"},
+                    },
+                }
+            },
+        },
+        {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["tool_call"],
+            "properties": {
+                "tool_call": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["intent", "district"],
+                    "properties": {
+                        "intent": {"const": "weather_forecast"},
+                        "district": {"type": "string", "minLength": 2, "maxLength": 48},
+                        "mandi": {"type": "string", "minLength": 2, "maxLength": 48},
+                        "day": {"type": "string", "enum": ["today", "tomorrow", "tonight", "today_evening"]},
+                        "days": {"type": "integer", "minimum": 1, "maximum": 14},
+                        "event": {
+                            "type": "string",
+                            "enum": ["rain", "frost", "heatwave", "hail", "dust_storm", "fog", "wind", "alert", "mavath_rain"],
+                        },
+                        "crop": {"type": "string", "minLength": 2, "maxLength": 48},
+                        "metric": {"type": "string", "minLength": 2, "maxLength": 32},
+                        "threshold_c": {"type": "number"},
+                    },
+                }
+            },
+        },
+        {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["tool_call"],
+            "properties": {
+                "tool_call": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["intent", "scheme"],
+                    "properties": {
+                        "intent": {"const": "govt_scheme"},
+                        "scheme": {"type": "string", "minLength": 2, "maxLength": 48},
+                        "query": {"type": "string", "minLength": 2, "maxLength": 40},
+                        "amount": {"type": "number"},
+                        "amount_lakh": {"type": "number"},
+                        "cause": {"type": "string", "minLength": 2, "maxLength": 32},
+                        "crop": {"type": "string", "minLength": 2, "maxLength": 48},
+                        "hp": {"type": "number"},
+                        "land_ha": {"type": "number"},
+                        "season": {"type": "string", "enum": ["rabi", "kharif"]},
+                    },
+                }
+            },
+        },
+        {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["tool_call"],
+            "properties": {
+                "tool_call": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["intent", "crop", "issue"],
+                    "properties": {
+                        "intent": {"const": "crop_advisory"},
+                        "crop": {"type": "string", "minLength": 2, "maxLength": 48},
+                        "issue": {"type": "string", "minLength": 2, "maxLength": 48},
+                        "crop_age_days": {"type": "integer", "minimum": 1, "maximum": 365},
+                    },
+                }
+            },
+        },
+        {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["tool_call", "reply"],
+            "properties": {
+                "tool_call": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["intent", "missing"],
+                    "properties": {
+                        "intent": {"const": "clarify"},
+                        "missing": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 3,
+                            "items": {
+                                "type": "string",
+                                "enum": ["crop", "mandi", "district", "scheme", "issue", "day", "quantity_qtl"],
+                            },
+                        },
+                        "crop": {"type": "string", "minLength": 2, "maxLength": 48},
+                        "mandi": {"type": "string", "minLength": 2, "maxLength": 48},
+                        "district": {"type": "string", "minLength": 2, "maxLength": 48},
+                        "scheme": {"type": "string", "minLength": 2, "maxLength": 48},
+                        "issue": {"type": "string", "minLength": 2, "maxLength": 48},
+                    },
+                },
+                "reply": {"type": "string", "minLength": 4, "maxLength": 420},
+            },
+        },
+        {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["tool_call", "reply"],
+            "properties": {
+                "tool_call": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["intent", "reason"],
+                    "properties": {
+                        "intent": {"const": "out_of_scope"},
+                        "reason": {"type": "string", "minLength": 2, "maxLength": 48},
+                    },
+                },
+                "reply": {"type": "string", "minLength": 4, "maxLength": 420},
+            },
+        },
+    ]
+}
+
+FEWSHOT_TURN2_JSON_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["reply"],
+    "properties": {
+        "reply": {"type": "string", "minLength": 4, "maxLength": 420},
+    },
+}
+
+FEWSHOT_REF_MSGS_JSON: Tuple[Dict[str, str], ...] = (
+    # 1. mandi_price
+    {"role": "user", "content": "आज कोटा मंडी में सोयाबीन रो ताजा रेट कतरो है सा?"},
+    {"role": "assistant", "content": '{"tool_call":{"intent":"mandi_price","crop":"soybean","mandi":"kota","day":"today"}}'},
+    {"role": "user", "content": '<tool_result>{"status":"ok","intent":"mandi_price","quotes":[{"mandi":"kota","crop":"soybean","min_price":4420,"modal_price":4650,"max_price":4780,"unit":"INR/quintal"}]}</tool_result>'},
+    {"role": "assistant", "content": '{"reply":"आज कोटा मंडी में सोयाबीन रो भाव 4420 से 4780 रुपया प्रति क्विंटल अर मॉडल भाव 4650 रुपया है सा।"}'},
+    # 2. weather_forecast
+    {"role": "user", "content": "काले सीकर जिला में मेह आवण रो अंदेशो है के?"},
+    {"role": "assistant", "content": '{"tool_call":{"intent":"weather_forecast","district":"sikar","day":"tomorrow","event":"rain"}}'},
+    {"role": "user", "content": '<tool_result>{"status":"ok","intent":"weather_forecast","district":"sikar","day":"tomorrow","min_temp_c":12,"max_temp_c":27,"rain_prob_pct":15}</tool_result>'},
+    {"role": "assistant", "content": '{"reply":"काले सीकर में न्यूनतम तापमान 12 अर अधिकतम 27 डिग्री रहसी, बारिश री संभावना केवल 15 प्रतिशत है सा।"}'},
+    # 3. govt_scheme
+    {"role": "user", "content": "राजस्थान राज किसान साथी पोर्टल सूं कृषि यंत्र खरीदण पे कतरा प्रतिशत अनुदान मिलै है सा?"},
+    {"role": "assistant", "content": '{"tool_call":{"intent":"govt_scheme","scheme":"raj_kisan_sathi","query":"machinery_subsidy"}}'},
+    {"role": "user", "content": '<tool_result>{"status":"ok","intent":"govt_scheme","scheme":"raj_kisan_sathi","machinery_subsidy_pct":50}</tool_result>'},
+    {"role": "assistant", "content": '{"reply":"राज किसान साथी पोर्टल पे कृषि यंत्र खरीदण खातिर 50 प्रतिशत तक अनुदान मिलै है, ई-मित्र सूं जन आधार के साथ आवेदन कर सको सा।"}'},
+    # 4. crop_advisory
+    {"role": "user", "content": "म्हारी सरसों में चेपा लाग ग्यो है, कांई छिड़काव करूं?"},
+    {"role": "assistant", "content": '{"tool_call":{"intent":"crop_advisory","crop":"sarson","issue":"aphids"}}'},
+    {"role": "user", "content": '<tool_result>{"status":"ok","intent":"crop_advisory","advisories":[{"crop":"sarson","issue":"aphids","remedy":"Imidacloprid 17.8% SL","dosage":"0.5 ml per liter water"}]}</tool_result>'},
+    {"role": "assistant", "content": '{"reply":"सरसों में चेपा खातिर इमिडाक्लोप्रिड 17.8% एसएल री 0.5 मिली प्रति लीटर पानी में घोल बणा ने शाम ने छिड़काव करजो सा।"}'},
+    # 5. clarify
+    {"role": "user", "content": "भाई जी आज रो भाव बता दो।"},
+    {"role": "assistant", "content": '{"tool_call":{"intent":"clarify","missing":["crop","mandi"]},"reply":"कृपया बताओ सा कि आपणे कुणसी फसल अर कुणसी मंडी रो भाव जाणणो है?"}'},
+    # 6. out_of_scope
+    {"role": "user", "content": "आज सिनेमाघर में कुणसी नई फिल्म लागी है भाई जी?"},
+    {"role": "assistant", "content": '{"tool_call":{"intent":"out_of_scope","reason":"entertainment"},"reply":"माफ करजो सा, मैं केवल खेती, मंडी भाव, मौसम अर सरकारी योजनावां री जानकारी दे सकूं हूं।"}'},
 )
 
 FEWSHOT_REF_MSGS: Tuple[Dict[str, str], ...] = (
@@ -739,12 +936,233 @@ def calibrate_human_vs_judge(
 # ---- Deterministic Offline `vLLM` 72B Runner (MI300X 192 GB BF16) ----
 
 
+_QWEN_CHAT_FRAMING_RE = re.compile(r"<\|(?:im_end|im_start|endoftext|end_of_text)\|>.*$", re.DOTALL)
+
+
+def strip_qwen_chat_framing(raw_text: str) -> str:
+    """Strip ONLY Qwen chat turn delimiters while preserving `<tool_call>` / `</tool_call>` / `<reply>`."""
+    cleaned = _QWEN_CHAT_FRAMING_RE.sub("", raw_text or "")
+    cleaned = cleaned.replace("<|im_end|>", "").replace("<|endoftext|>", "").replace("<|im_start|>", "")
+    return cleaned.strip()
+
+
+def format_structured_72b_output(raw_json_text: str, is_turn2: bool) -> str:
+    """
+    Deterministically convert a constrained JSON output from Qwen2.5-72B into the exact canonical
+    `<tool_call>...</tool_call>` / `<reply>...</reply>` tags expected by the untouched frozen scorer.
+    If JSON parsing fails, returns the raw stripped string untouched so the frozen scorer marks it failed.
+    """
+    cleaned = strip_qwen_chat_framing(raw_json_text)
+    try:
+        obj = json.loads(cleaned, object_pairs_hook=_no_duplicate_keys_hook)
+    except (json.JSONDecodeError, ValueError):
+        return cleaned
+    if not isinstance(obj, dict):
+        return cleaned
+
+    if is_turn2:
+        reply = obj.get("reply")
+        if isinstance(reply, str) and reply.strip():
+            return f"<reply>{reply.strip()}</reply>"
+        return cleaned
+
+    tc = obj.get("tool_call")
+    if not isinstance(tc, dict) or not tc.get("intent"):
+        return cleaned
+    tc_tag = format_tool_call_tag(tc)
+    reply = obj.get("reply")
+    if isinstance(reply, str) and reply.strip():
+        return f"{tc_tag}\n<reply>{reply.strip()}</reply>"
+    return tc_tag
+
+
+def make_repaired_72b_fewshot_generator(
+    generate_fn: Callable[..., List[str]],
+    use_structured_json: bool = True,
+) -> Callable[..., List[str]]:
+    """
+    Wrap a 72B generation backend for 6-shot full-schema two-turn execution (FAIL-CLOSED):
+      - When `use_structured_json=True` (default): uses `FEWSHOT_REF_MSGS_JSON` + strict intent-conditioned
+        JSON Schemas (`FEWSHOT_TURN1_JSON_SCHEMA` / `FEWSHOT_TURN2_JSON_SCHEMA`) via `json_schema=...`,
+        verifying that `generate_fn` accepts `json_schema` (NEVER silently dropping constraints on TypeError!),
+        then deterministically formats the JSON envelope into `<tool_call>` / `<reply>` tags for the frozen scorer.
+      - When `use_structured_json=False`: sends raw XML `FEWSHOT_REF_MSGS` without structured constraints.
+    """
+    if use_structured_json:
+        sig = inspect.signature(generate_fn)
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+        if (not has_var_kw) and ("json_schema" not in sig.parameters):
+            raise RuntimeError(
+                "Fail-closed: repaired 72B generator requires a backend accepting `json_schema=` for constrained decoding."
+            )
+
+    def _fewshot_gen(batch_msgs: Sequence[Sequence[Dict[str, str]]], max_new_tokens: int = TURN1_MAX_NEW_TOKENS) -> List[str]:
+        aug: List[List[Dict[str, str]]] = []
+        is_turn2_batch = bool(batch_msgs) and all(len(m) > 2 for m in batch_msgs)
+        if batch_msgs and any(len(m) > 2 for m in batch_msgs) and not is_turn2_batch:
+            raise ValueError("Mixed Turn-1 and Turn-2 prompts in a single 72B batch are forbidden.")
+
+        for msgs in batch_msgs:
+            if use_structured_json:
+                sys_m = {
+                    "role": "system",
+                    "content": msgs[0]["content"] + FEWSHOT_SCHEMA_ADDENDUM + FEWSHOT_JSON_FORMAT_ADDENDUM,
+                }
+                tail = []
+                for m in msgs[1:]:
+                    if m["role"] == "assistant":
+                        tc, err = parse_tool_call_tag(m["content"])
+                        if tc is not None and err is None:
+                            tail.append(
+                                {
+                                    "role": "assistant",
+                                    "content": json.dumps({"tool_call": tc}, ensure_ascii=False, separators=(",", ":")),
+                                }
+                            )
+                            continue
+                    tail.append(m)
+                aug.append([sys_m, *FEWSHOT_REF_MSGS_JSON, *tail])
+            else:
+                sys_m = {"role": "system", "content": msgs[0]["content"] + FEWSHOT_SCHEMA_ADDENDUM}
+                aug.append([sys_m, *FEWSHOT_REF_MSGS, *msgs[1:]])
+
+        if use_structured_json:
+            schema = FEWSHOT_TURN2_JSON_SCHEMA if is_turn2_batch else FEWSHOT_TURN1_JSON_SCHEMA
+            outs = generate_fn(
+                aug,
+                max_new_tokens=max_new_tokens,
+                json_schema=schema,
+            )
+            return [format_structured_72b_output(o, is_turn2=is_turn2_batch) for o in outs]
+
+        outs = generate_fn(aug, max_new_tokens=max_new_tokens)
+        return [strip_qwen_chat_framing(o) for o in outs]
+
+    return _fewshot_gen
+
+
+def validate_72b_ref_on_synth(
+    synth_records: Sequence[Dict[str, Any]],
+    generate_fn: Callable[..., List[str]],
+    out_dir: Path,
+    min_protocol_complete_rate: float = 0.98,
+    min_per_intent_protocol_rate: float = 0.90,
+    use_structured_json: bool = True,
+    model_id: str = DEFAULT_JUDGE_MODEL,
+    model_revision: Optional[str] = None,
+    synth_source: Optional[str] = None,
+    batch_size: int = 32,
+    backend_stats_fn: Optional[Callable[[], Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Validate repaired 6-shot `Qwen/Qwen2.5-72B-Instruct` strictly on synthetic `synth_test.jsonl`
+    (ZERO Gold-100 access!). Fail-closed unless:
+      1. All 6 locked intents are present in `synth_records`,
+      2. Overall clean AND noisy `protocol_complete_rate >= min_protocol_complete_rate` (0.98),
+      3. Every locked intent achieves `protocol_complete_rate >= min_per_intent_protocol_rate` (0.90).
+    Writes `qwen72b_synth_validation.json` AND `qwen72b_synth_validation_receipt.json` required by Gold-100!
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    present_intents = {str(r.get("intent") or r.get("tool_call", {}).get("intent", "")) for r in synth_records}
+    missing_intents = sorted(set(ALL_INTENTS) - present_intents)
+    if missing_intents:
+        raise ValueError(f"72B synthetic validation split is missing locked intents: {missing_intents}")
+
+    fewshot_gen = make_repaired_72b_fewshot_generator(generate_fn, use_structured_json=use_structured_json)
+    clean_sum, clean_tr = evaluate_slm_arm_on_records(synth_records, "clean_text", fewshot_gen, batch_size=batch_size)
+    noisy_sum, noisy_tr = evaluate_slm_arm_on_records(synth_records, "noisy_asr", fewshot_gen, batch_size=batch_size)
+
+    def _per_intent_proto(traces: Sequence[Dict[str, Any]]) -> Dict[str, float]:
+        by_i: Dict[str, List[bool]] = defaultdict(list)
+        for tr in traces:
+            by_i[str(tr["intent"])].append(bool(tr["breakdown_core"]["protocol_complete"]))
+        return {k: round(sum(v) / float(max(1, len(v))), 4) for k, v in sorted(by_i.items())}
+
+    clean_proto = float(clean_sum["overall"]["protocol_complete_rate"])
+    noisy_proto = float(noisy_sum["overall"]["protocol_complete_rate"])
+    clean_by_intent = _per_intent_proto(clean_tr)
+    noisy_by_intent = _per_intent_proto(noisy_tr)
+    all_intents_ok = all(
+        clean_by_intent.get(it, 0.0) >= min_per_intent_protocol_rate
+        and noisy_by_intent.get(it, 0.0) >= min_per_intent_protocol_rate
+        for it in ALL_INTENTS
+    )
+    passed = (
+        clean_proto >= min_protocol_complete_rate
+        and noisy_proto >= min_protocol_complete_rate
+        and all_intents_ok
+    )
+    backend_stats = backend_stats_fn() if backend_stats_fn is not None else {}
+
+    report = {
+        "model_id": model_id,
+        "model_revision": model_revision,
+        "synth_source": synth_source,
+        "n_records": len(synth_records),
+        "use_structured_json": use_structured_json,
+        "turn1_max_new_tokens": TURN1_MAX_NEW_TOKENS,
+        "turn2_max_new_tokens": TURN2_MAX_NEW_TOKENS,
+        "min_protocol_complete_rate": min_protocol_complete_rate,
+        "min_per_intent_protocol_rate": min_per_intent_protocol_rate,
+        "clean_protocol_complete_rate": clean_proto,
+        "noisy_protocol_complete_rate": noisy_proto,
+        "clean_protocol_by_intent": clean_by_intent,
+        "noisy_protocol_by_intent": noisy_by_intent,
+        "backend_generation_stats": backend_stats,
+        "protocol_gate_passed": passed,
+        "synth_clean": clean_sum,
+        "synth_noisy": noisy_sum,
+    }
+    (out_dir / "qwen72b_synth_validation.json").write_text(
+        json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    synth_sha = (
+        hashlib.sha256(Path(synth_source).read_bytes()).hexdigest()
+        if (synth_source and Path(synth_source).exists())
+        else None
+    )
+    receipt = {
+        "schema_version": "r2_qwen72b_synth_receipt_v1",
+        "model_id": model_id,
+        "model_revision": model_revision,
+        "synth_source": synth_source,
+        "synth_source_sha256": synth_sha,
+        "n_records": len(synth_records),
+        "use_structured_json": use_structured_json,
+        "turn1_max_new_tokens": TURN1_MAX_NEW_TOKENS,
+        "turn2_max_new_tokens": TURN2_MAX_NEW_TOKENS,
+        "clean_protocol_complete_rate": clean_proto,
+        "noisy_protocol_complete_rate": noisy_proto,
+        "clean_protocol_by_intent": clean_by_intent,
+        "noisy_protocol_by_intent": noisy_by_intent,
+        "backend_generation_stats": backend_stats,
+        "protocol_gate_passed": passed,
+    }
+    (out_dir / "qwen72b_synth_validation_receipt.json").write_text(
+        json.dumps(receipt, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    (out_dir / "synth_clean_predictions_qwen72b_repaired.jsonl").write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in clean_tr) + "\n", encoding="utf-8"
+    )
+    (out_dir / "synth_noisy_predictions_qwen72b_repaired.jsonl").write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in noisy_tr) + "\n", encoding="utf-8"
+    )
+    if not passed:
+        raise RuntimeError(
+            f"FATAL: Repaired 72B synthetic validation failed protocol gate "
+            f"(overall >= {min_protocol_complete_rate:.2f}, per_intent >= {min_per_intent_protocol_rate:.2f}): "
+            f"clean={clean_proto:.4f} ({clean_by_intent}), noisy={noisy_proto:.4f} ({noisy_by_intent})."
+        )
+    return report
+
+
 class VLLM72BBackend:
-    """Offline batched BF16 `vLLM` wrapper for `Qwen/Qwen2.5-72B-Instruct` on 1x MI300X."""
+    """Offline batched BF16 `vLLM` wrapper for `Qwen/Qwen2.5-72B-Instruct` on 1x MI300X (fail-closed constraints)."""
 
     def __init__(
         self,
         model_id: str = DEFAULT_JUDGE_MODEL,
+        model_revision: Optional[str] = None,
         max_model_len: int = 4096,
         gpu_memory_utilization: float = 0.92,
     ) -> None:
@@ -753,8 +1171,20 @@ class VLLM72BBackend:
 
         self._SamplingParams = SamplingParams
         self.model_id = model_id
+        self.model_revision = str(model_revision).strip() or None if model_revision else None
         self.max_model_len = max_model_len
-        self.tokenizer = AutoTokenizer.from_pretrained(model_id)
+        self.total_prompts = 0
+        self.finish_reason_counts: Dict[str, int] = defaultdict(int)
+        self.truncated_count = 0
+
+        rev_kw: Dict[str, Any] = {}
+        llm_rev_kw: Dict[str, Any] = {}
+        if self.model_revision and not Path(model_id).exists():
+            rev_kw["revision"] = self.model_revision
+            llm_rev_kw["revision"] = self.model_revision
+            llm_rev_kw["tokenizer_revision"] = self.model_revision
+
+        self.tokenizer = AutoTokenizer.from_pretrained(model_id, **rev_kw)
         self.policy = resolve_chat_template_policy(self.tokenizer)
         self.llm = LLM(
             model=model_id,
@@ -763,29 +1193,62 @@ class VLLM72BBackend:
             max_model_len=max_model_len,
             gpu_memory_utilization=gpu_memory_utilization,
             trust_remote_code=False,
+            **llm_rev_kw,
         )
 
-    def _build_structured_sampling_params(self, max_new_tokens: int, json_schema: Optional[Dict[str, Any]]) -> Any:
-        kwargs: Dict[str, Any] = {"temperature": 0.0, "top_p": 1.0, "max_tokens": int(max_new_tokens)}
-        if json_schema is not None:
+    def get_generation_stats(self) -> Dict[str, Any]:
+        return {
+            "total_prompts": int(self.total_prompts),
+            "truncated_count": int(self.truncated_count),
+            "finish_reasons": dict(sorted(self.finish_reason_counts.items())),
+        }
+
+    def _build_structured_sampling_params(
+        self,
+        max_new_tokens: int,
+        json_schema: Optional[Dict[str, Any]],
+        regex_pattern: Optional[str] = None,
+        skip_special_tokens: bool = True,
+    ) -> Any:
+        kwargs: Dict[str, Any] = {
+            "temperature": 0.0,
+            "top_p": 1.0,
+            "max_tokens": int(max_new_tokens),
+            "skip_special_tokens": bool(skip_special_tokens),
+        }
+        if json_schema is not None or regex_pattern is not None:
+            constraint_kw = {"json": json_schema} if json_schema is not None else {"regex": regex_pattern}
+            built = False
+            errors: List[str] = []
             try:
                 from vllm.sampling_params import StructuredOutputsParams
 
-                kwargs["structured_outputs"] = StructuredOutputsParams(json=json_schema)
-            except Exception:
+                kwargs["structured_outputs"] = StructuredOutputsParams(**constraint_kw)
+                built = True
+            except Exception as exc:
+                errors.append(f"StructuredOutputsParams: {exc}")
+            if not built:
                 try:
                     from vllm.sampling_params import GuidedDecodingParams
 
-                    kwargs["guided_decoding"] = GuidedDecodingParams(json=json_schema)
-                except Exception:
-                    pass
+                    kwargs["guided_decoding"] = GuidedDecodingParams(**constraint_kw)
+                    built = True
+                except Exception as exc:
+                    errors.append(f"GuidedDecodingParams: {exc}")
+            if not built:
+                raise RuntimeError(
+                    f"Fail-closed: constrained decoding requested ({list(constraint_kw.keys())}) "
+                    f"but neither StructuredOutputsParams nor GuidedDecodingParams succeeded: {'; '.join(errors)}"
+                )
         return self._SamplingParams(**kwargs)
 
     def generate_batch(
         self,
         batch_messages: Sequence[Sequence[Dict[str, str]]],
-        max_new_tokens: int = 256,
+        max_new_tokens: int = TURN1_MAX_NEW_TOKENS,
         json_schema: Optional[Dict[str, Any]] = None,
+        regex_pattern: Optional[str] = None,
+        skip_special_tokens: bool = True,
     ) -> List[str]:
         prompts_ids = []
         for msgs in batch_messages:
@@ -799,11 +1262,27 @@ class VLLM72BBackend:
                     f"Rendered prompt ({len(toks)} toks) + max_new_tokens ({max_new_tokens}) exceeds max_model_len={self.max_model_len}!"
                 )
             prompts_ids.append({"prompt_token_ids": toks})
-        sp = self._build_structured_sampling_params(max_new_tokens, json_schema)
+        sp = self._build_structured_sampling_params(
+            max_new_tokens,
+            json_schema,
+            regex_pattern=regex_pattern,
+            skip_special_tokens=skip_special_tokens,
+        )
         outputs = self.llm.generate(prompts_ids, sp, use_tqdm=False)
         if len(outputs) != len(batch_messages):
             raise RuntimeError(f"vLLM returned {len(outputs)} outputs for {len(batch_messages)} prompts!")
-        return [o.outputs[0].text.strip() for o in outputs]
+        raw_texts: List[str] = []
+        for o in outputs:
+            first = o.outputs[0]
+            fr = str(getattr(first, "finish_reason", "unknown"))
+            self.total_prompts += 1
+            self.finish_reason_counts[fr] += 1
+            if fr == "length":
+                self.truncated_count += 1
+            raw_texts.append(first.text)
+        if not skip_special_tokens:
+            return [strip_qwen_chat_framing(t) for t in raw_texts]
+        return [t.strip() for t in raw_texts]
 
 
 def _load_whitelisted_arm_predictions(
@@ -864,15 +1343,13 @@ def run_72b_reference_and_judge(
     out_dir.mkdir(parents=True, exist_ok=True)
     arm_preds = _load_whitelisted_arm_predictions(eval_dir, allowed_arms=allowed_arms, require_all_arms=require_all_arms)
 
-    # 1. Optional 72B Cross-Family Few-Shot Reference (explicit schema + 1 example per intent — Claude B3!)
+    # 1. Optional 72B Cross-Family Few-Shot Reference
     ref_72b_summary: Optional[Dict[str, Any]] = None
     if gold_items_with_asr:
-        def _fewshot_gen(batch_msgs: Sequence[Sequence[Dict[str, str]]], max_new_tokens: int = 192) -> List[str]:
-            aug = []
-            for msgs in batch_msgs:
-                sys_m = {"role": "system", "content": msgs[0]["content"] + FEWSHOT_SCHEMA_ADDENDUM}
-                aug.append([sys_m, *FEWSHOT_REF_MSGS, *msgs[1:]])
-            return generate_fn(aug, max_new_tokens=max_new_tokens)
+        sig = inspect.signature(generate_fn)
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+        supports_json = has_var_kw or ("json_schema" in sig.parameters)
+        _fewshot_gen = make_repaired_72b_fewshot_generator(generate_fn, use_structured_json=supports_json)
 
         ub_clean, tr_ub_c = evaluate_slm_arm_on_records(gold_items_with_asr, "clean_text", _fewshot_gen, batch_size=32)
         ub_p1, tr_ub_p1 = evaluate_slm_arm_on_records(gold_items_with_asr, "p1_asr", _fewshot_gen, batch_size=32)
@@ -966,14 +1443,28 @@ def run_72b_reference_and_judge(
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Phase P4b — Qwen-72B Few-Shot Reference, Blinded Judge & Cohen's Kappa.")
-    p.add_argument("--mode", type=str, required=True, choices=["judge_vllm", "export_human", "calibrate"])
+    p.add_argument(
+        "--mode",
+        type=str,
+        required=True,
+        choices=["judge_vllm", "validate_72b_ref_synth", "eval_72b_ref_only", "export_human", "calibrate"],
+    )
     p.add_argument("--eval-dir", type=str, default="")
+    p.add_argument("--synth-jsonl", type=str, default="")
+    p.add_argument("--gold-asr-jsonl", type=str, default="")
+    p.add_argument("--synth-validation-receipt-json", type=str, default="")
+    p.add_argument("--max-synth-rows", type=int, default=0, help="0 = evaluate full synthetic test split (recommended).")
+    p.add_argument("--no-structured-json", action="store_true", help="Disable constrained JSON decoding (diagnostic only).")
     p.add_argument("--output-dir", type=str, default="")
     p.add_argument("--judge-model", type=str, default=DEFAULT_JUDGE_MODEL)
-    p.add_argument("--max-model-len", type=int, default=4096)
+    p.add_argument("--model-revision", type=str, default=None, help="Pinned 40-char HF model commit SHA.")
+    p.add_argument("--max-model-len", type=int, default=8192)
+    p.add_argument("--allow-partial-gold", action="store_true", help="Test-only override; production requires 100 unique Gold rows.")
     p.add_argument("--gpu-memory-utilization", type=float, default=0.92)
     p.add_argument("--skip-fewshot-ref", action="store_true")
     p.add_argument("--min-parse-ok-rate", type=float, default=0.99)
+    p.add_argument("--min-protocol-complete-rate", type=float, default=0.98)
+    p.add_argument("--min-per-intent-protocol-rate", type=float, default=0.90)
     p.add_argument("--human-sheet-n", type=int, default=100)
     p.add_argument("--human-csv", type=str, default="")
     p.add_argument("--judge-jsonl", type=str, default="")
@@ -998,6 +1489,138 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             out_p.mkdir(parents=True, exist_ok=True)
             (out_p / "human_judge_kappa.json").write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
         print(json.dumps(res, ensure_ascii=False, indent=2))
+        return
+
+    if args.mode == "validate_72b_ref_synth":
+        if not args.synth_jsonl:
+            raise ValueError("--synth-jsonl is required in validate_72b_ref_synth mode.")
+        out_dir = Path(args.output_dir or "outputs/qwen72b_synth_val")
+        recs = load_jsonl(Path(args.synth_jsonl))
+        if args.max_synth_rows > 0 and len(recs) > args.max_synth_rows:
+            rng = random.Random(args.seed)
+            by_int: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+            for r in recs:
+                by_int[str(r.get("intent", "unknown"))].append(r)
+            picked: List[Dict[str, Any]] = []
+            for k in sorted(by_int.keys()):
+                rng.shuffle(by_int[k])
+            cursors = {k: 0 for k in sorted(by_int.keys())}
+            while len(picked) < args.max_synth_rows:
+                progressed = False
+                for k in sorted(by_int.keys()):
+                    if len(picked) >= args.max_synth_rows:
+                        break
+                    if cursors[k] < len(by_int[k]):
+                        picked.append(by_int[k][cursors[k]])
+                        cursors[k] += 1
+                        progressed = True
+                if not progressed:
+                    break
+            recs = picked
+        backend = VLLM72BBackend(
+            model_id=args.judge_model,
+            model_revision=args.model_revision,
+            max_model_len=args.max_model_len,
+            gpu_memory_utilization=args.gpu_memory_utilization,
+        )
+        rep = validate_72b_ref_on_synth(
+            synth_records=recs,
+            generate_fn=backend.generate_batch,
+            out_dir=out_dir,
+            min_protocol_complete_rate=args.min_protocol_complete_rate,
+            min_per_intent_protocol_rate=args.min_per_intent_protocol_rate,
+            use_structured_json=not args.no_structured_json,
+            model_id=args.judge_model,
+            model_revision=args.model_revision,
+            synth_source=str(args.synth_jsonl),
+            backend_stats_fn=backend.get_generation_stats,
+        )
+        print(
+            f"[72B Synth Val] PASSED (n={rep['n_records']}) | "
+            f"clean_proto={rep['clean_protocol_complete_rate']:.4f} (task={rep['synth_clean']['overall']['task_success_core']:.4f}) | "
+            f"noisy_proto={rep['noisy_protocol_complete_rate']:.4f} (task={rep['synth_noisy']['overall']['task_success_core']:.4f}) | "
+            f"truncated={rep['backend_generation_stats'].get('truncated_count', 0)}"
+        )
+        return
+
+    if args.mode == "eval_72b_ref_only":
+        if not args.gold_asr_jsonl:
+            raise ValueError("--gold-asr-jsonl is required in eval_72b_ref_only mode.")
+        if not args.synth_validation_receipt_json:
+            raise ValueError(
+                "Fail-closed: --synth-validation-receipt-json proving passed 72B synthetic validation is required before Gold-100."
+            )
+        from src.evals.run_r2_eval import validate_72b_synth_receipt, verify_frozen_scorer_hashes
+
+        scorer_hashes = verify_frozen_scorer_hashes()
+        receipt = validate_72b_synth_receipt(
+            Path(args.synth_validation_receipt_json),
+            expected_model_id=args.judge_model,
+            expected_model_revision=args.model_revision,
+            min_records=500,
+        )
+
+        out_dir = Path(args.output_dir or "outputs/qwen72b_repaired_gold")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        rows = load_jsonl(Path(args.gold_asr_jsonl))
+        row_ids = [str(r["id"]) for r in rows]
+        if len(set(row_ids)) != len(row_ids):
+            raise ValueError("Duplicate IDs found in --gold-asr-jsonl!")
+        if not args.allow_partial_gold:
+            expected_gold_ids = {f"gold_{i:03d}" for i in range(1, 101)}
+            if len(rows) != 100 or set(row_ids) != expected_gold_ids:
+                raise RuntimeError(
+                    f"Fail-closed: Expected exact 100 canonical Gold IDs (gold_001..gold_100), got n={len(rows)}."
+                )
+        items = [
+            {
+                "id": r["id"],
+                "speaker_id": r.get("speaker_id", "unknown"),
+                "intent": r["intent"],
+                "difficulty": r.get("difficulty", "unknown"),
+                "clean_text": r["clean_text"],
+                "p1_asr": r["p1_asr"],
+                "tool_call": r["tool_call"],
+                "tool_result": execute_tool_call(r["tool_call"]) if r["intent"] in ACTION_INTENTS else None,
+            }
+            for r in rows
+        ]
+        backend = VLLM72BBackend(
+            model_id=args.judge_model,
+            model_revision=args.model_revision,
+            max_model_len=args.max_model_len,
+            gpu_memory_utilization=args.gpu_memory_utilization,
+        )
+        fewshot_gen = make_repaired_72b_fewshot_generator(
+            backend.generate_batch, use_structured_json=not args.no_structured_json
+        )
+        ub_clean, tr_c = evaluate_slm_arm_on_records(items, "clean_text", fewshot_gen, batch_size=32)
+        ub_p1, tr_p1 = evaluate_slm_arm_on_records(items, "p1_asr", fewshot_gen, batch_size=32)
+        (out_dir / "gold_clean_predictions_qwen72b_repaired.jsonl").write_text(
+            "\n".join(json.dumps(r, ensure_ascii=False) for r in tr_c) + "\n", encoding="utf-8"
+        )
+        (out_dir / "gold_p1_predictions_qwen72b_repaired.jsonl").write_text(
+            "\n".join(json.dumps(r, ensure_ascii=False) for r in tr_p1) + "\n", encoding="utf-8"
+        )
+        rep = {
+            "judge_model": args.judge_model,
+            "model_revision": args.model_revision,
+            "use_structured_json": not args.no_structured_json,
+            "synth_validation_receipt": receipt,
+            "scorer_hashes": scorer_hashes,
+            "backend_generation_stats": backend.get_generation_stats(),
+            "n_items": len(items),
+            "gold_clean": ub_clean,
+            "gold_p1_asr": ub_p1,
+        }
+        (out_dir / "qwen72b_repaired_summary.json").write_text(
+            json.dumps(rep, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        print(
+            f"[72B Repaired Ref] n={len(items)} | clean_task={ub_clean['overall']['task_success_core']:.4f} "
+            f"(proto={ub_clean['overall']['protocol_complete_rate']:.4f}) | "
+            f"p1_task={ub_p1['overall']['task_success_core']:.4f} (proto={ub_p1['overall']['protocol_complete_rate']:.4f})"
+        )
         return
 
     eval_dir = Path(args.eval_dir)
@@ -1055,6 +1678,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
 
     backend = VLLM72BBackend(
         model_id=args.judge_model,
+        model_revision=args.model_revision,
         max_model_len=args.max_model_len,
         gpu_memory_utilization=args.gpu_memory_utilization,
     )
