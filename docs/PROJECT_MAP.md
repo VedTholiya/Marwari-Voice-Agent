@@ -1,8 +1,8 @@
 # Marwari Voice Agent: Living Architecture, Evidence & Learning Map
 
-> **Last updated:** 27 December 2026 (Gold-100 100/100 verified on HF `@7759616a2a86` + Phase P4 dual-audited & 123/123 CPU-verified; ready to launch MI300X NOW!)
+> **Last updated:** 28 December 2026 (Phase P4a COMPLETE & locally SHA-256 verified `@d93e01fefc98`: prespecified primary `noisy_sft` vs `clean_sft` `+12.0` pts, `p=0.0018`; `noisy_sft_rl` best at `42.0%` real Gold-100 Core Task & `0.626` Slot F1; merged BF16 `1.75x` faster at `2.13s` E2E; next: Phase P4b 72B Judge!)
 > **Hard compute deadline:** **4 January 2027 EOD** (travel Jan 5/6; \$100 AMD MI300X credits expire Jan 7)
-> **MI300X budget spent:** about **\$4.45 / \$100** (about \$95.55 remaining for Phase P4 Gold-100 eval + 72B judge)
+> **MI300X budget spent:** about **\$5.45 / \$100** (about \$94.55 remaining for Phase P4b 72B judge + post-P4 improvements)
 > **Source of truth:** [STATUS.md](../STATUS.md) (live verified state), [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md) (research design), [docs/decisions.md](decisions.md) (locked choices)
 
 ---
@@ -50,7 +50,8 @@ flowchart LR
 | **Live Voice MVP** | **DONE & Live-Smoked (Dec 26)** | MI300X live smoke + Local Gradio 6.33 | `src/demo/` | `6/6` locked intents + 1 real VAANI audio clip passed on live `Whisper P1` + `Gemma-3-4B Noisy-SFT` (`schema=True`, `grounding=pass`, `2.4 to 3.9s` eager) |
 | **Phase P3b (RL)** | **DONE (Dec 27)** | MI300X PyTorch (`33m 45s`, ~\$1.25) | `Ved-iitm/gemma-3-4b-marwari-noisy-grpo@be5fdd7b9877` | Free-running val: Noisy-SFT beat Clean-SFT `+9.2` pts (`85.8% -> 95.0%`, novel `+10.9` pts, `96.7%` counterfactual); pilot (`10.94%` mixed < `20%`) triggered Verifier-DPO (`22` pairs, `12` steps, `KL=0.062`) -> doubled unseen greetings `40% -> 80%`, `val_clean` `99.2%`, novel `val_noisy` `94.6%` (`94.4%` overall) |
 | **Gold Batch #2** | **DONE (`100/100` clips, Dec 27)** | Human speakers (`spk_01:15`, `spk_02:50`, `spk_03:35`) | `Ved-iitm/marwari-farmer-voice-eval-100@7759616a2a86` | Complete 100-clip multi-speaker Gold benchmark (`514.2s`, 16 kHz mono WAV; quiet `spk_03` mic gain covered via raw + peak-limited `-18 dBFS` RMS ablation) |
-| **Phase P4 (Eval)** | **READY TO LAUNCH NOW (Dec 27)** | MI300X PyTorch (~25m) + vLLM 72B (~20m) | `Ved-iitm/marwari-voice-p4-eval-results` | 2-round Codex+Claude audited (`123/123` pytest, `100/100` Gold oracle): Layer-1 ASR (Raw + RMS18) + Layer-2 4-arm + `Qwen2.5-72B` 6-shot ref & blinded judge + Cohen's $\kappa$ + Layer-3 merged/unmerged latency |
+| **Phase P4a (3-Layer Eval)** | **DONE (Dec 28)** | MI300X PyTorch (`27m`, ~\$1.00) | `Ved-iitm/marwari-voice-p4-eval-results@d93e01fefc98` | **25/25 locally SHA-256 verified:** P1 Whisper cut Gold-100 WER `71.2% -> 62.5%` (`-8.8` pts), DEER `71.4% -> 56.7%` (`-14.7` pts); Primary `noisy_sft` vs `clean_sft` **`+12.0` pts** (`28% -> 40%`, `p=0.0018`); **`noisy_sft_rl` best at `42.0%` (`+14.0` pts, `p=0.0005`, Slot F1 `0.626`, Raw Grounding `96%`)**; Merged BF16 `1.75x` faster (`2.13s` E2E, `34.95 tok/s`, `8.81 GB`) |
+| **Phase P4b (72B Judge)** | **NEXT (Dec 28)** | MI300X vLLM 0.29.0 (~20m, ~\$0.70) | `Ved-iitm/marwari-voice-p4-eval-results` | `Qwen/Qwen2.5-72B-Instruct` 6-shot reference + blinded 400-row judge + `human_calibration_100.csv` -> Cohen's $\kappa$ |
 
 ---
 
@@ -116,12 +117,16 @@ flowchart LR
    - Exact `4,500` train / `500` val / `500` synth_test across all 6 intents (`65.37%` acceptance across `8,414` evaluated candidates in `21.24 min`).
    - Noise split: `4,420` teacher-conditioned on P1 Marwari validation exemplars + `1,080` hybrid P1 confusion fallback.
    - Passed `0` foreign-script hits across all `16,500` strings (after patching Bengali `कुসুম` leakage caught in the 24-row smoke run), `0` Gold-100 leakage, and local `resolve_sft_records(mode="lora_bf16")` ingestion.
-4. **Engineering reliability:** `117/117` local offline pytest checks pass; Phase P2, P3a, `src/demo/`, and Phase P3b all passed independent read-only Codex + Claude reviews before MI300X runs.
+4. **Engineering reliability:** `123/123` local offline pytest checks pass; Phase P2, P3a, `src/demo/`, Phase P3b, and Phase P4 all passed independent read-only Codex + Claude reviews before MI300X runs.
+5. **Phase P4a Untouched Gold-100 Proof (`Ved-iitm/marwari-voice-p4-eval-results@d93e01fefc98`):**
+   - Full stack progression on real human speech (`n=100`, 3 speakers): `0.0%` (ZS Whisper + ZS Gemma) -> `8.0%` (ZS Whisper + Clean-SFT) -> `28.0%` (P1 Whisper + Clean-SFT) -> `40.0%` (P1 Whisper + Noisy-SFT, primary `p=0.0018`) -> **`42.0%`** (P1 Whisper + Noisy-SFT + Verifier-DPO, `p=0.0005`, `0.626` Core Slot F1, `96.0%` Raw Factual Grounding).
+   - Even under raw zero-shot Whisper (`71.2%` WER), Noisy-SFT beat Clean-SFT by `+27.0` pts (`8.0% -> 35.0%`, `p=1.1e-7`), outperforming P1 Whisper + Clean-SFT (`28.0%`).
+   - Merging LoRA cut paired E2E latency (excl. TTS) from `3.53s` to **`2.13s`** (`1.75x`, `34.95 tok/s`, `8.81 GB` VRAM) with `0.43` vs `0.42` merged-vs-unmerged task parity.
 
 ### Honest Limitations & Open Risks (Do Not Hide These)
 1. **VAANI speaker disjointness is NOT formally verified (`speaker_disjoint_verified=false`):** `ARTPARK-IISc/Vaani-transcription-part` omits explicit `speakerID` on most clips (5,452 train, 1,414 val, 1,532 test unresolved), though `audio_basename_overlap=0`, `audio_hash_overlap=0`, and `parsed_speaker_overlap=0`. Full verification requires matching against gated `ARTPARK-IISc/Vaani`.
-2. **Synthetic noisy CER (`6.36%`) is cleaner than real Whisper Marwari CER (`20.51%`):** Gate 8 rejects entity-destroying and numeral-mutating corruptions so tool-call labels remain truthful during SFT. That means real Whisper transcripts on Gold-100 in Phase P4 are the only valid proof of real-world ASR robustness.
-3. **SLM end-to-end Gold-100 & RL gains are still unmeasured:** Phase P3a verified teacher-forced val CE/BPB gains and a 6-intent + 1-clip live autoregressive smoke, but Phase P3b (GRPO/DPO) and full Phase P4 (100-clip Gold eval + `Qwen2.5-72B` judge) have not run yet.
+2. **Real-world sim-to-real gap is large (`94.4%` synthetic noisy vs `42.0%` real Gold-100):** Real Gold-100 Whisper WER is `62.47%` (`25.38%` CER, `56.71%` DEER) vs P2's `6.36%` synthetic CER, and even clean human Gold-100 prompts cap at `68.0%` (lowest on `govt_scheme=52.0%`). This directly identifies the highest-ROI target for remaining MI300X credits after Phase P4b.
+3. **RL binary Core Task delta on Gold-100 is underpowered at `n=100`:** `noisy_sft_rl` improved Core Slot F1 significantly (`+4.07` pts, CI `[+0.83, +7.95]`) and held `+2.0` pts on Core Task (`40% -> 42%`, `3/1`, `p=0.625`), plus doubled unseen greetings (`40% -> 80%`). Cross-family `Qwen2.5-72B` judging + human calibration (`Phase P4b`) remain to be run next.
 
 ---
 
