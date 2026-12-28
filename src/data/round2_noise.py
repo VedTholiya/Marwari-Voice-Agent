@@ -48,6 +48,9 @@ from src.data.synth_farmer import (
     _MANDI_SURFACES,
     _MARWARI_COMPOUND_SPLITS,
     _SCHEME_SURFACES,
+    _TODAY_CONTRADICTION_MARKERS,
+    _WEATHER_DAY_KEYWORDS,
+    _YESTERDAY_MARKERS,
     _detect_known_entities,
     _devanagari_char_class,
     _has_foreign_script,
@@ -56,6 +59,7 @@ from src.data.synth_farmer import (
     verify_query_matches_tool_call,
 )
 from src.evals.tools_mock import ACTION_INTENTS, extract_numbers, validate_tool_call_schema
+from src.slm.sft_gemma import _record_to_messages
 
 _UNIFORM_CONSONANTS: Tuple[str, ...] = tuple("कखगघचछजझटठडढणतथदधनपफबभमयरलवशषसह")
 _UNIFORM_MATRAS: Tuple[str, ...] = tuple("ािीुूेैोौं")
@@ -1031,9 +1035,823 @@ def build_realistic_vaani_noise_dataset(
     return report
 
 
+def _entity_token_indices(
+    clean_tokens: Sequence[str],
+    tool_call: Dict[str, Any],
+    all_occurrences_for_slots: Optional[Set[str]] = None,
+) -> Tuple[Dict[str, Set[int]], Set[int]]:
+    """Map each required slot type in `tool_call` to its matching clean token indices."""
+    norm_toks = [normalize_devanagari(t) for t in clean_tokens]
+    by_slot: Dict[str, Set[int]] = {}
+    used: Set[int] = set()
+    for slot_type, canon_val, surfs in _required_slots_for_recovery(tool_call):
+        eff_surfs = surfs
+        allow_gen = False
+        c_idx = _find_matching_span_indices(norm_toks, surfs, used, min_sim=0.72, allow_generic=False)
+        if c_idx is None and slot_type == "issue":
+            eff_surfs = tuple(
+                normalize_devanagari(k) for k in _ISSUE_KEYWORDS.get(canon_val, (canon_val,)) if normalize_devanagari(k)
+            )
+            allow_gen = True
+            c_idx = _find_matching_span_indices(norm_toks, eff_surfs, used, min_sim=0.72, allow_generic=allow_gen)
+        while c_idx:
+            used.update(c_idx)
+            by_slot.setdefault(slot_type, set()).update(c_idx)
+            if not (all_occurrences_for_slots and slot_type in all_occurrences_for_slots):
+                break
+            c_idx = _find_matching_span_indices(norm_toks, eff_surfs, used, min_sim=0.72, allow_generic=allow_gen)
+    return by_slot, used
+
+
+def _measure_entity_edit_count(clean_text: str, noisy_text: str, tool_call: Dict[str, Any]) -> Tuple[int, int]:
+    """
+    Measure `(total_char_edits_across_entity_spans, n_entity_slots)` between `clean_text` and `noisy_text`
+    for the required slots in `tool_call`. Used to calibrate and audit entity-span edit intensity
+    (not just binary entity-was-edited rate) between Arm D and Arm D-random.
+    """
+    c_toks = normalize_devanagari(clean_text).split()
+    n_toks = normalize_devanagari(noisy_text).split()
+    reqs = _required_slots_for_recovery(tool_call)
+    if not reqs:
+        return 0, 0
+    used_c: Set[int] = set()
+    used_n: Set[int] = set()
+    total_edits = 0
+    n_slots = 0
+    for slot_type, canon_val, surfs in reqs:
+        eff_surfs = surfs
+        allow_gen = False
+        c_idx = _find_matching_span_indices(c_toks, surfs, used_c, min_sim=0.72, allow_generic=False)
+        if c_idx is None and slot_type == "issue":
+            eff_surfs = tuple(
+                normalize_devanagari(k) for k in _ISSUE_KEYWORDS.get(canon_val, (canon_val,)) if normalize_devanagari(k)
+            )
+            allow_gen = True
+            c_idx = _find_matching_span_indices(c_toks, eff_surfs, used_c, min_sim=0.72, allow_generic=True)
+        if not c_idx:
+            continue
+        used_c.update(c_idx)
+        n_slots += 1
+        c_span = " ".join(c_toks[i] for i in sorted(c_idx))
+        n_idx = _find_matching_span_indices(n_toks, eff_surfs, used_n, min_sim=0.72, allow_generic=allow_gen)
+        if n_idx:
+            used_n.update(n_idx)
+            n_span = " ".join(n_toks[i] for i in sorted(n_idx))
+            total_edits += levenshtein_ops(list(c_span), list(n_span))[0]
+        else:
+            # Slot destroyed: approximate minimum edits required to break recoverability (ceil(0.35 * len))
+            total_edits += max(2, int(math.ceil(0.35 * len(c_span))))
+    return total_edits, n_slots
+
+
+def _apply_one_uniform_random_edit_in_char_set(
+    text: str,
+    op: str,
+    rng: random.Random,
+    allowed_char_indices: Set[int],
+    min_text_len: int = 6,
+) -> str:
+    """Apply a single uniform random Devanagari edit restricted to `allowed_char_indices` (outside numeric tokens)."""
+    chars = list(text)
+    if not chars or not allowed_char_indices:
+        return text
+    protected = _protected_numeric_spans(text)
+    valid = allowed_char_indices - protected
+    if not valid:
+        return text
+
+    if op == "sub":
+        eligible = [i for i in sorted(valid) if 0 <= i < len(chars) and _devanagari_char_class(chars[i]) is not None]
+        if not eligible:
+            return text
+        idx = rng.choice(eligible)
+        cls = _devanagari_char_class(chars[idx])
+        pool = _UNIFORM_CONSONANTS if cls == "consonant" else (_UNIFORM_MATRAS if cls == "matra" else _UNIFORM_VOWELS)
+        choices = [c for c in pool if c != chars[idx]]
+        if choices:
+            chars[idx] = rng.choice(choices)
+        return "".join(chars)
+
+    if op == "del":
+        eligible = [
+            i for i in sorted(valid) if 0 <= i < len(chars) and (not chars[i].isspace()) and len(chars) > min_text_len
+        ]
+        if not eligible:
+            return text
+        idx = rng.choice(eligible)
+        del chars[idx]
+        return re.sub(r"\s+", " ", "".join(chars)).strip()
+
+    eligible = [i for i in sorted(valid) if 0 <= i < len(chars)]
+    if not eligible:
+        return text
+    idx = rng.choice(eligible)
+    chars.insert(idx, rng.choice(_UNIFORM_INSERT_POOL))
+    return re.sub(r"\s+", " ", "".join(chars)).strip()
+
+
+def _char_indices_for_token_subset(text: str, token_subset: Set[int]) -> Set[int]:
+    """Return character indices belonging to whitespace-delimited token positions in `token_subset`."""
+    out: Set[int] = set()
+    for ti, m in enumerate(re.finditer(r"\S+", text)):
+        if ti in token_subset:
+            out.update(range(m.start(), m.end()))
+    return out
+
+
+def _apply_one_token_uniform_edit(tok: str, op: str, rng: random.Random) -> str:
+    """Apply one uniform random Devanagari edit inside a single token (allowing deletion when len >= 3)."""
+    if not tok or _is_numeric_token(tok):
+        return tok
+    chars = list(tok)
+    if op == "sub":
+        elig = [i for i, ch in enumerate(chars) if _devanagari_char_class(ch) is not None]
+        if not elig:
+            return tok
+        idx = rng.choice(elig)
+        cls = _devanagari_char_class(chars[idx])
+        pool = _UNIFORM_CONSONANTS if cls == "consonant" else (_UNIFORM_MATRAS if cls == "matra" else _UNIFORM_VOWELS)
+        choices = [c for c in pool if c != chars[idx]]
+        if choices:
+            chars[idx] = rng.choice(choices)
+        return "".join(chars)
+    if op == "del":
+        if len(chars) < 3:
+            return tok
+        idx = rng.randrange(len(chars))
+        del chars[idx]
+        return "".join(chars)
+    idx = rng.randrange(len(chars) + 1)
+    ins_pool = _UNIFORM_CONSONANTS + _UNIFORM_MATRAS
+    chars.insert(idx, rng.choice(ins_pool))
+    return "".join(chars)
+
+
+def _apply_sentence_non_entity_edits(
+    base_toks: Sequence[str],
+    protected_tok_idxs: Set[int],
+    n_edits: int,
+    op_weights: Tuple[float, float, float],
+    rng: random.Random,
+) -> str:
+    """
+    Apply `n_edits` uniform random Devanagari edits (sub/del/ins, INCLUDING spaces and short-token dels)
+    to the non-protected tokens of a sentence while leaving `protected_tok_idxs` completely intact.
+    For `"del"`, samples strictly from tokens with `len >= 3` so deletions never silently no-op on
+    2-char postpositions (`में`, `रो`, `है`), matching Arm D's exact `(sub, del, ins)` op-mix!
+    """
+    toks = list(base_toks)
+    ops = ("sub", "del", "ins")
+    safe_idxs = [ti for ti in range(len(toks)) if ti not in protected_tok_idxs and not _is_numeric_token(toks[ti])]
+    if not safe_idxs or n_edits <= 0:
+        return " ".join(toks)
+    for _ in range(n_edits):
+        op = rng.choices(ops, weights=op_weights, k=1)[0]
+        if op == "del":
+            del_idxs = [ti for ti in safe_idxs if len(toks[ti]) >= 3]
+            if del_idxs:
+                ti = rng.choice(del_idxs)
+                toks[ti] = _apply_one_token_uniform_edit(toks[ti], "del", rng) or toks[ti]
+                continue
+        ti = rng.choice(safe_idxs)
+        if op == "ins" and rng.random() < 0.25 and len(toks[ti]) >= 3:
+            pos = rng.randrange(1, len(toks[ti]))
+            toks[ti] = toks[ti][:pos] + " " + toks[ti][pos:]
+        else:
+            toks[ti] = _apply_one_token_uniform_edit(toks[ti], op, rng) or toks[ti]
+    return re.sub(r"\s+", " ", " ".join(toks)).strip()
+
+
+def apply_matched_random_realistic_recoverable(
+    clean_text: str,
+    target_edits: int,
+    op_weights: Tuple[float, float, float],
+    tool_call: Dict[str, Any],
+    rng: random.Random,
+    target_entity_edits: int = 0,
+    gold_guard: Optional[GoldLeakageGuard] = None,
+    forbidden_texts: Optional[Set[str]] = None,
+    max_attempts: int = 44,
+) -> Tuple[str, Dict[str, Any]]:
+    """
+    Generate a high-CER (~18%) uniform random Devanagari corruption tightly matched to Arm D's
+    per-row total edit budget, per-row entity edit count (`target_entity_edits`), and op weights
+    while remaining strictly recoverable under Gate 8 + `detect_destroyed_slots_all`.
+    """
+    base = _strip_non_numeric_punct(clean_text)
+    clean_norm = normalize_devanagari(clean_text)
+    target_k = max(1, int(target_edits))
+    ops = ("sub", "del", "ins")
+    max_row_err = max(3, int(round(0.30 * target_k)))
+
+    base_toks = base.split()
+    _by_slot, ent_tok_idxs = _entity_token_indices(base_toks, tool_call)
+    ent_list = [ti for ti in sorted(ent_tok_idxs) if ti < len(base_toks) and not _is_numeric_token(base_toks[ti])]
+    # Order longer entity tokens first when distributing entity edits so multi-slot utterances
+    # preserve recoverability while faithfully matching Arm D's entity_edit_rate & edits_per_slot.
+    ent_list_by_len = sorted(ent_list, key=lambda ti: (-len(base_toks[ti]), ti))
+
+    best_cand: Optional[str] = None
+    best_score: Tuple[int, int] = (10**9, 10**9)
+
+    for attempt in range(max_attempts):
+        if attempt < 2:
+            cand = base
+            for _ in range(target_k):
+                op = rng.choices(ops, weights=op_weights, k=1)[0]
+                cand = _apply_one_uniform_random_edit(cand, op, rng)
+        elif attempt < 34:
+            toks_cur = list(base_toks)
+            ent_k = min(target_k, max(0, int(target_entity_edits)))
+            if attempt >= 20 and ent_k > 1:
+                ent_k = max(1, ent_k - 1)
+            if attempt >= 30:
+                ent_k = 0
+            used_ent = 0
+            if ent_list and ent_k > 0:
+                for e_step in range(ent_k):
+                    op = rng.choices(ops, weights=op_weights, k=1)[0]
+                    if attempt >= 10:
+                        # Prefer longer entity tokens on retries to avoid destroying 3-4 char tokens
+                        pool_e = ent_list_by_len if op != "del" else ([ti for ti in ent_list_by_len if len(toks_cur[ti]) >= 4] or ent_list_by_len)
+                        ti = pool_e[e_step % len(pool_e)]
+                    else:
+                        if op == "del":
+                            del_ent = [ti for ti in ent_list if len(toks_cur[ti]) >= 3]
+                            ti = rng.choice(del_ent) if del_ent else rng.choice(ent_list)
+                        else:
+                            ti = rng.choice(ent_list)
+                    if op == "ins" and len(toks_cur[ti]) >= 5 and rng.random() < 0.25:
+                        pos = rng.randrange(2, len(toks_cur[ti]) - 1)
+                        toks_cur[ti] = toks_cur[ti][:pos] + " " + toks_cur[ti][pos:]
+                    else:
+                        toks_cur[ti] = _apply_one_token_uniform_edit(toks_cur[ti], op, rng) or toks_cur[ti]
+                    used_ent += 1
+            rem_k = max(0, target_k - used_ent)
+            cand = _apply_sentence_non_entity_edits(toks_cur, ent_tok_idxs, rem_k, op_weights, rng)
+        else:
+            frac = (attempt - 34) / float(max(1, max_attempts - 34))
+            k_try = max(1, int(round(target_k * (1.0 - 0.50 * frac))))
+            cand = _apply_sentence_non_entity_edits(base_toks, ent_tok_idxs, k_try, op_weights, rng)
+
+        cand = re.sub(r"\s+", " ", cand).strip()
+        cand_norm = normalize_devanagari(cand)
+        if not cand or cand_norm == clean_norm or _has_foreign_script(cand):
+            continue
+        if forbidden_texts and cand_norm in forbidden_texts:
+            continue
+        if extract_numbers(clean_text) != extract_numbers(cand):
+            continue
+        dest_c, _surv_c, uns_c = detect_destroyed_slots_all(clean_text, cand, tool_call)
+        if uns_c or dest_c:
+            continue
+        ok_align, _ = verify_query_matches_tool_call(clean_text, cand, tool_call, strict_unlabelled_cues=False)
+        if not ok_align:
+            continue
+        if gold_guard is not None and gold_guard.check(cand)[0]:
+            continue
+        d = levenshtein_ops(list(clean_norm), list(cand_norm))[0]
+        err = abs(d - target_k)
+        ent_ed, _ = _measure_entity_edit_count(clean_text, cand, tool_call)
+        ent_err = abs(ent_ed - int(target_entity_edits))
+        if err <= max_row_err:
+            sc = (ent_err, err)
+            if sc < best_score:
+                best_score = sc
+                best_cand = cand
+                if ent_err == 0 and err <= 1:
+                    break
+                if attempt >= 14 and ent_err <= 1 and err <= 2:
+                    break
+                if attempt >= 22 and err <= 3:
+                    break
+
+    if best_cand is None:
+        raise RuntimeError(
+            f"Fail-closed: Arm D-random could not produce a recoverable matched-random corruption after {max_attempts} attempts "
+            f"(target_edits={target_k})."
+        )
+
+    cand_norm = normalize_devanagari(best_cand)
+    d, s, dl, ins = levenshtein_ops(list(clean_norm), list(cand_norm))
+    return best_cand, {
+        "target_edits": target_k,
+        "actual_edits": d,
+        "abs_edit_err": abs(d - target_k),
+        "subs": s,
+        "dels": dl,
+        "ins": ins,
+        "space_aware_cer": round(d / float(max(1, len(clean_norm))), 4),
+        "space_stripped_cer": round(_space_stripped_cer(clean_text, best_cand), 4),
+    }
+
+
+def _day_surfaces_for_value(day_val: str) -> Tuple[str, ...]:
+    dv = str(day_val or "").strip().lower()
+    if dv == "yesterday":
+        return tuple(normalize_devanagari(m) for m in _YESTERDAY_MARKERS if normalize_devanagari(m))
+    if dv in _WEATHER_DAY_KEYWORDS:
+        return tuple(normalize_devanagari(m) for m in _WEATHER_DAY_KEYWORDS[dv] if normalize_devanagari(m))
+    return ()
+
+
+def _check_day_companion(clean_text: str, noisy_text: str, day_val: str) -> bool:
+    """Verify `day` companion cue survival / non-contradiction on relabelled clarify rows (Codex M3)."""
+    dv = str(day_val or "").strip().lower()
+    if not dv:
+        return True
+    c_norm = normalize_devanagari(clean_text)
+    n_norm = normalize_devanagari(noisy_text)
+    if dv == "today":
+        if any(normalize_devanagari(m) in n_norm for m in _TODAY_CONTRADICTION_MARKERS):
+            return False
+        return True
+    surfs = _day_surfaces_for_value(dv)
+    if not surfs:
+        return True
+    c_toks = c_norm.split()
+    n_toks = n_norm.split()
+    if _find_matching_span_indices(c_toks, surfs, set(), min_sim=0.72, allow_generic=True) is None:
+        return True
+    return _find_matching_span_indices(n_toks, surfs, set(), min_sim=0.72, allow_generic=True) is not None
+
+
+def _sft_targets_digest(records: Sequence[Dict[str, Any]]) -> str:
+    """Exact same target digest convention as `FarmerSFTDataset.targets_sha256` in `sft_gemma.py`."""
+    h = hashlib.sha256()
+    for idx, rec in enumerate(records):
+        msgs = _record_to_messages(rec, "noisy_asr", "assistant_target", None)
+        rec_id = str(rec.get("id") or f"row_{idx:05d}")
+        assistant_sig = "\x1f".join(m["content"] for m in msgs if m.get("role") == "assistant")
+        h.update(f"{rec_id}\x1e{assistant_sig}\n".encode("utf-8"))
+    return h.hexdigest()
+
+
+def apply_matched_random_realistic_destroyed(
+    clean_text: str,
+    target_edits: int,
+    op_weights: Tuple[float, float, float],
+    original_tool_call: Dict[str, Any],
+    relabeled_tool_call: Dict[str, Any],
+    target_destroyed_slots: Sequence[str],
+    rng: random.Random,
+    gold_guard: Optional[GoldLeakageGuard] = None,
+    forbidden_texts: Optional[Set[str]] = None,
+    max_attempts: int = 96,
+) -> Tuple[str, Dict[str, Any]]:
+    """
+    Generate a uniform random Devanagari corruption for an Arm D `clarify`-relabeled row that:
+      - Tightly matches Arm D's per-row edit budget (strict `err <= max_row_err`, zero cap bypass),
+      - Excludes destroyed tokens, surviving companion entity tokens, AND surviving `day` tokens
+        from non-entity padding edits,
+      - Honestly destroys the EXACT SAME `target_destroyed_slots` via uniform random Devanagari edits,
+      - Preserves every surviving companion slot carried in `relabeled_tool_call` (incl. `day`, numerals, schema, Gold).
+    """
+    base = _strip_non_numeric_punct(clean_text)
+    clean_norm = normalize_devanagari(clean_text)
+    target_k = max(1, int(target_edits))
+    ops = ("sub", "del", "ins")
+    want_destroyed = sorted(set(target_destroyed_slots))
+    want_set = set(want_destroyed)
+    max_row_err = max(4, int(round(0.35 * target_k)))
+
+    base_toks = base.split()
+    by_slot, all_ent_idxs = _entity_token_indices(base_toks, original_tool_call, all_occurrences_for_slots=want_set)
+    destroy_tok_idxs: Set[int] = set()
+    for st in want_destroyed:
+        destroy_tok_idxs.update(by_slot.get(st, set()))
+    protected_from_padding = set(all_ent_idxs) | set(destroy_tok_idxs)
+
+    required_companions: Dict[str, List[str]] = {}
+    for sk in ("crop", "mandi", "district", "scheme", "issue"):
+        if sk in relabeled_tool_call and str(relabeled_tool_call[sk]).strip():
+            required_companions[sk] = [x.strip() for x in str(relabeled_tool_call[sk]).split(",") if x.strip()]
+    required_day = str(relabeled_tool_call.get("day", "")).strip()
+    if required_day:
+        day_surfs = _day_surfaces_for_value(required_day)
+        if day_surfs:
+            norm_base_toks = [normalize_devanagari(t) for t in base_toks]
+            d_idx = _find_matching_span_indices(norm_base_toks, day_surfs, set(), min_sim=0.72, allow_generic=True)
+            if d_idx:
+                protected_from_padding.update(d_idx)
+
+    best_cand: Optional[str] = None
+    best_dist_err = 10**9
+
+    for attempt in range(max_attempts):
+        toks_cur = list(base_toks)
+        edits_used = 0
+
+        # Minimal incremental uniform edits on target-destroyed tokens (2 edits each first, then +1 only if alive)
+        for ti in sorted(destroy_tok_idxs):
+            if ti < len(toks_cur) and not _is_numeric_token(toks_cur[ti]):
+                for _ in range(2):
+                    op = rng.choices(ops, weights=op_weights, k=1)[0]
+                    if op == "ins" and len(toks_cur[ti]) >= 5 and rng.random() < 0.25:
+                        pos = rng.randrange(2, len(toks_cur[ti]) - 1)
+                        toks_cur[ti] = toks_cur[ti][:pos] + " " + toks_cur[ti][pos:]
+                    else:
+                        toks_cur[ti] = _apply_one_token_uniform_edit(toks_cur[ti], op, rng) or toks_cur[ti]
+                    edits_used += 1
+
+        for _step in range(4):
+            cur_txt = re.sub(r"\s+", " ", " ".join(toks_cur)).strip()
+            d_now, _s_now, _u_now = detect_destroyed_slots_all(clean_text, cur_txt, original_tool_call)
+            still_alive = want_set - set(d_now)
+            if not still_alive:
+                break
+            # Prefer editing originally identified target tokens; fallback to any remaining live alias tokens
+            live_by_slot, _ = _entity_token_indices(toks_cur, original_tool_call, all_occurrences_for_slots=still_alive)
+            live_idxs: Set[int] = set()
+            for st in still_alive:
+                live_idxs.update(live_by_slot.get(st, set()))
+            if not live_idxs:
+                break
+            for ti in sorted(live_idxs):
+                if ti < len(toks_cur) and not _is_numeric_token(toks_cur[ti]):
+                    op = rng.choices(ops, weights=op_weights, k=1)[0]
+                    if op == "ins" and len(toks_cur[ti]) >= 5 and rng.random() < 0.25:
+                        pos = rng.randrange(2, len(toks_cur[ti]) - 1)
+                        toks_cur[ti] = toks_cur[ti][:pos] + " " + toks_cur[ti][pos:]
+                    else:
+                        toks_cur[ti] = _apply_one_token_uniform_edit(toks_cur[ti], op, rng) or toks_cur[ti]
+                    edits_used += 1
+
+        # Spend ONLY remaining budget strictly on non-entity, non-destroyed tokens!
+        rem_k = max(0, target_k - edits_used)
+        cand = _apply_sentence_non_entity_edits(toks_cur, protected_from_padding, rem_k, op_weights, rng)
+        cand = re.sub(r"\s+", " ", cand).strip()
+        cand_norm = normalize_devanagari(cand)
+        if not cand or cand_norm == clean_norm or _has_foreign_script(cand):
+            continue
+        if forbidden_texts and cand_norm in forbidden_texts:
+            continue
+        if extract_numbers(clean_text) != extract_numbers(cand):
+            continue
+        if gold_guard is not None and gold_guard.check(cand)[0]:
+            continue
+
+        dest_c, surv_c, uns_c = detect_destroyed_slots_all(clean_text, cand, original_tool_call)
+        if uns_c or sorted(dest_c) != want_destroyed:
+            continue
+        comp_ok = all(
+            sorted(surv_c.get(sk, [])) == sorted(vals) for sk, vals in required_companions.items()
+        )
+        if not comp_ok:
+            continue
+        if required_day and not _check_day_companion(clean_text, cand, required_day):
+            continue
+
+        d = levenshtein_ops(list(clean_norm), list(cand_norm))[0]
+        err = abs(d - target_k)
+        if err <= max_row_err and err < best_dist_err:
+            best_dist_err = err
+            best_cand = cand
+            if err <= 2 or (attempt >= 16 and err <= 3):
+                break
+
+    if best_cand is None:
+        raise RuntimeError(
+            f"Fail-closed: Arm D-random could not honestly destroy {want_destroyed} via uniform random edits "
+            f"after {max_attempts} attempts (target_edits={target_k})."
+        )
+
+    cand_norm = normalize_devanagari(best_cand)
+    d, s, dl, ins = levenshtein_ops(list(clean_norm), list(cand_norm))
+    return best_cand, {
+        "target_edits": target_k,
+        "actual_edits": d,
+        "abs_edit_err": abs(d - target_k),
+        "subs": s,
+        "dels": dl,
+        "ins": ins,
+        "space_aware_cer": round(d / float(max(1, len(clean_norm))), 4),
+        "space_stripped_cer": round(_space_stripped_cer(clean_text, best_cand), 4),
+    }
+
+
+def _summarize_arm_d_stratum(
+    src_recs: Sequence[Dict[str, Any]],
+    out_recs: Sequence[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Compute matched Arm D vs Arm D-random causal diagnostics for a slice of rows."""
+    if not src_recs:
+        return {"count": 0}
+    d_sa, r_sa, d_ns, r_ns, d_ed, r_ed, abs_errs = [], [], [], [], [], [], []
+    d_ops: Counter[str] = Counter()
+    r_ops: Counter[str] = Counter()
+    d_ent_hit = r_ent_hit = act_n = 0
+    d_ent_ed_tot = r_ent_ed_tot = ent_slot_tot = 0
+
+    for sr, rr in zip(src_recs, out_recs):
+        cn = normalize_devanagari(sr["clean_text"])
+        dn = normalize_devanagari(sr["noisy_asr"])
+        rn = normalize_devanagari(rr["noisy_asr"])
+        dd, ds, ddl, dins = levenshtein_ops(list(cn), list(dn))
+        rd, rs, rdl, rins = levenshtein_ops(list(cn), list(rn))
+        d_sa.append(dd / float(max(1, len(cn))))
+        r_sa.append(rd / float(max(1, len(cn))))
+        d_ns.append(_space_stripped_cer(sr["clean_text"], sr["noisy_asr"]))
+        r_ns.append(_space_stripped_cer(sr["clean_text"], rr["noisy_asr"]))
+        d_ed.append(dd)
+        r_ed.append(rd)
+        abs_errs.append(abs(rd - dd))
+        d_ops["sub"] += ds
+        d_ops["del"] += ddl
+        d_ops["ins"] += dins
+        r_ops["sub"] += rs
+        r_ops["del"] += rdl
+        r_ops["ins"] += rins
+
+        is_rel = bool(sr.get("relabelled_clarify"))
+        eval_tc = sr.get("original_tool_call") if is_rel else sr["tool_call"]
+        if (sr.get("original_intent") if is_rel else sr.get("intent")) in ACTION_INTENTS:
+            act_n += 1
+            if _entity_was_edited(sr["clean_text"], sr["noisy_asr"], eval_tc):
+                d_ent_hit += 1
+            if _entity_was_edited(sr["clean_text"], rr["noisy_asr"], eval_tc):
+                r_ent_hit += 1
+            de, ns = _measure_entity_edit_count(sr["clean_text"], sr["noisy_asr"], eval_tc)
+            re_cnt, _ = _measure_entity_edit_count(sr["clean_text"], rr["noisy_asr"], eval_tc)
+            d_ent_ed_tot += de
+            r_ent_ed_tot += re_cnt
+            ent_slot_tot += ns
+
+    td = max(1, sum(d_ops.values()))
+    tr = max(1, sum(r_ops.values()))
+    d_sh = {k: round(d_ops[k] / float(td), 3) for k in ("sub", "del", "ins")}
+    r_sh = {k: round(r_ops[k] / float(tr), 3) for k in ("sub", "del", "ins")}
+    max_op_diff = max(abs(d_sh[k] - r_sh[k]) for k in ("sub", "del", "ins"))
+    d_sa_m, r_sa_m = float(np.mean(d_sa)), float(np.mean(r_sa))
+    d_ns_m, r_ns_m = float(np.mean(d_ns)), float(np.mean(r_ns))
+    d_eer = d_ent_hit / float(max(1, act_n))
+    r_eer = r_ent_hit / float(max(1, act_n))
+    d_e_per_s = d_ent_ed_tot / float(max(1, ent_slot_tot))
+    r_e_per_s = r_ent_ed_tot / float(max(1, ent_slot_tot))
+    return {
+        "count": len(src_recs),
+        "arm_d_mean_cer_space_aware": round(d_sa_m, 4),
+        "random_mean_cer_space_aware": round(r_sa_m, 4),
+        "cer_space_aware_abs_diff": round(abs(r_sa_m - d_sa_m), 4),
+        "arm_d_mean_cer_nospace": round(d_ns_m, 4),
+        "random_mean_cer_nospace": round(r_ns_m, 4),
+        "cer_nospace_abs_diff": round(abs(r_ns_m - d_ns_m), 4),
+        "arm_d_mean_edits": round(float(np.mean(d_ed)), 2),
+        "random_mean_edits": round(float(np.mean(r_ed)), 2),
+        "mean_abs_row_edit_err": round(float(np.mean(abs_errs)), 2),
+        "p95_abs_row_edit_err": round(float(np.percentile(abs_errs, 95)), 2),
+        "max_abs_row_edit_err": int(max(abs_errs)),
+        "arm_d_op_shares": d_sh,
+        "random_op_shares": r_sh,
+        "max_op_share_diff": round(max_op_diff, 4),
+        "arm_d_entity_edit_rate": round(d_eer, 4),
+        "random_entity_edit_rate": round(r_eer, 4),
+        "entity_edit_rate_abs_diff": round(abs(r_eer - d_eer), 4),
+        "arm_d_edits_per_entity_slot": round(d_e_per_s, 3),
+        "random_edits_per_entity_slot": round(r_e_per_s, 3),
+        "edits_per_entity_slot_abs_diff": round(abs(r_e_per_s - d_e_per_s), 3),
+    }
+
+
+def build_matched_random_realistic_dataset(
+    arm_d_dir: Path,
+    out_dir: Path,
+    gold_jsonl: Path = DEFAULT_GOLD_JSONL,
+    seed: int = 42,
+    splits: Sequence[str] = ("train", "val", "synth_test"),
+    enforce_matching_gates: bool = True,
+) -> Dict[str, Any]:
+    """
+    Build Round-2b Arm D-random (Matched-Budget Uniform Random Devanagari Edits at Realistic ~17.9% CER)
+    strictly paired to Arm D (`arm_d_dir`):
+      - Exact bit-for-bit `targets_sha256` match to Arm D on every split (same 316 train `clarify` relabels),
+      - Honest entity destruction & verified surviving companion slots on every relabelled row,
+      - Stratified fail-closed causal matching gates (all / recoverable / relabelled) on SA-CER, NS-CER,
+        op-mix, per-row edit drift, entity-edit rate, and edits per entity slot,
+      - Writes final `arm_d_random_report.json` ONLY AFTER every split & post-audit gate succeeds.
+    """
+    rng = random.Random(seed)
+    gold_guard = GoldLeakageGuard.from_jsonl(gold_jsonl)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    loaded_src: Dict[str, List[Dict[str, Any]]] = {}
+    seen_all_texts: Set[str] = set()
+    for sp in splits:
+        recs = [json.loads(l) for l in (arm_d_dir / f"{sp}.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+        loaded_src[sp] = recs
+        for r in recs:
+            seen_all_texts.add(normalize_devanagari(r["clean_text"]))
+
+    summary_splits: Dict[str, Any] = {}
+    all_written_by_split: Dict[str, List[Dict[str, Any]]] = {}
+    total_gold_hits = 0
+
+    for sp in splits:
+        recs = loaded_src[sp]
+        arm_d_ops: Counter[str] = Counter()
+        arm_d_row_meta: List[Tuple[int, int]] = []
+        for rec in recs:
+            cn = normalize_devanagari(rec["clean_text"])
+            dn = normalize_devanagari(rec["noisy_asr"])
+            d_d, s_d, dl_d, ins_d = levenshtein_ops(list(cn), list(dn))
+            arm_d_ops["sub"] += s_d
+            arm_d_ops["del"] += dl_d
+            arm_d_ops["ins"] += ins_d
+            is_rel = bool(rec.get("relabelled_clarify"))
+            ent_ed_d = 0 if is_rel else _measure_entity_edit_count(rec["clean_text"], rec["noisy_asr"], rec["tool_call"])[0]
+            arm_d_row_meta.append((d_d, ent_ed_d))
+        tot_d_ops = max(1, sum(arm_d_ops.values()))
+        op_weights = (
+            arm_d_ops["sub"] / float(tot_d_ops),
+            arm_d_ops["del"] / float(tot_d_ops),
+            arm_d_ops["ins"] / float(tot_d_ops),
+        )
+
+        relabel_count = 0
+        out_recs: List[Dict[str, Any]] = []
+
+        for rec, (d_d, ent_ed_d) in zip(recs, arm_d_row_meta):
+            is_relabel = bool(rec.get("relabelled_clarify"))
+            if is_relabel:
+                orig_tc = rec.get("original_tool_call")
+                dest_slots = rec.get("destroyed_slots")
+                if not isinstance(orig_tc, dict) or not dest_slots:
+                    raise RuntimeError(f"Arm D relabelled row {rec['id']} missing explicit original_tool_call/destroyed_slots.")
+                rand_text, stats = apply_matched_random_realistic_destroyed(
+                    clean_text=rec["clean_text"],
+                    target_edits=max(1, d_d),
+                    op_weights=op_weights,
+                    original_tool_call=orig_tc,
+                    relabeled_tool_call=rec["tool_call"],
+                    target_destroyed_slots=dest_slots,
+                    rng=rng,
+                    gold_guard=gold_guard,
+                    forbidden_texts=seen_all_texts,
+                )
+                relabel_count += 1
+                noise_src = "arm_d_matched_random_devanagari_destroyed_clarify"
+            else:
+                rand_text, stats = apply_matched_random_realistic_recoverable(
+                    clean_text=rec["clean_text"],
+                    target_edits=max(1, d_d),
+                    op_weights=op_weights,
+                    tool_call=rec["tool_call"],
+                    rng=rng,
+                    target_entity_edits=ent_ed_d,
+                    gold_guard=gold_guard,
+                    forbidden_texts=seen_all_texts,
+                )
+                noise_src = "arm_d_matched_random_devanagari_recoverable"
+
+            seen_all_texts.add(normalize_devanagari(rand_text))
+            new_rec = dict(rec)
+            new_rec["noisy_asr"] = rand_text
+            new_rec["noise_source"] = noise_src
+            new_rec["noisy_vs_clean_cer"] = stats["space_aware_cer"]
+            new_rec["noisy_vs_clean_cer_nospace"] = stats["space_stripped_cer"]
+            new_rec["matched_random_stats"] = stats
+            out_recs.append(new_rec)
+
+        # Independent fail-closed post-audit across EVERY written row (incl. surviving companions!)
+        for src_r, r in zip(recs, out_recs):
+            ok_s, err_s = validate_tool_call_schema(r["tool_call"])
+            if not ok_s:
+                raise RuntimeError(f"Arm D-random invalid schema on {r['id']}: {err_s}")
+            if _has_foreign_script(r["noisy_asr"]):
+                raise RuntimeError(f"Arm D-random foreign script on {r['id']}")
+            if extract_numbers(r["clean_text"]) != extract_numbers(r["noisy_asr"]):
+                raise RuntimeError(f"Arm D-random mutated numeric tokens on {r['id']}")
+            if gold_guard.check(r["clean_text"])[0] or gold_guard.check(r["noisy_asr"])[0]:
+                total_gold_hits += 1
+            if r.get("relabelled_clarify"):
+                orig_tc = r.get("original_tool_call")
+                if not isinstance(orig_tc, dict) or not src_r.get("destroyed_slots"):
+                    raise RuntimeError(f"Arm D-random relabelled row {r['id']} missing destruction metadata.")
+                d_chk, s_chk, u_chk = detect_destroyed_slots_all(r["clean_text"], r["noisy_asr"], orig_tc)
+                if u_chk or sorted(d_chk) != sorted(src_r["destroyed_slots"]):
+                    raise RuntimeError(
+                        f"Arm D-random relabeled row {r['id']} destroyed slots mismatch: got {d_chk}, expected {src_r['destroyed_slots']}"
+                    )
+                for sk in ("crop", "mandi", "district", "scheme", "issue"):
+                    if sk in r["tool_call"] and str(r["tool_call"][sk]).strip():
+                        want_vals = sorted(x.strip() for x in str(r["tool_call"][sk]).split(",") if x.strip())
+                        got_vals = sorted(s_chk.get(sk, []))
+                        if got_vals != want_vals:
+                            raise RuntimeError(
+                                f"Arm D-random relabeled row {r['id']} companion {sk!r} mismatch: got {got_vals}, expected {want_vals}"
+                            )
+                req_day = str(r["tool_call"].get("day", "")).strip()
+                if req_day and not _check_day_companion(r["clean_text"], r["noisy_asr"], req_day):
+                    raise RuntimeError(
+                        f"Arm D-random relabeled row {r['id']} companion 'day'={req_day!r} failed survival/non-contradiction audit."
+                    )
+            else:
+                d_chk, _s_chk, u_chk = detect_destroyed_slots_all(r["clean_text"], r["noisy_asr"], r["tool_call"])
+                if u_chk or d_chk:
+                    raise RuntimeError(
+                        f"Arm D-random non-relabeled row {r['id']} failed recoverability audit: destroyed={d_chk}, unsafe={u_chk}"
+                    )
+
+        src_digest = _targets_digest(recs)
+        out_digest = _targets_digest(out_recs)
+        if src_digest != out_digest:
+            raise RuntimeError(f"Arm D-random targets_digest_json mismatch on {sp}: {out_digest} != {src_digest}")
+        src_sft_digest = _sft_targets_digest(recs)
+        out_sft_digest = _sft_targets_digest(out_recs)
+        if src_sft_digest != out_sft_digest:
+            raise RuntimeError(f"Arm D-random sft_targets_sha256 mismatch on {sp}: {out_sft_digest} != {src_sft_digest}")
+
+        all_stats = _summarize_arm_d_stratum(recs, out_recs)
+        recov_src = [sr for sr in recs if not sr.get("relabelled_clarify")]
+        recov_out = [rr for sr, rr in zip(recs, out_recs) if not sr.get("relabelled_clarify")]
+        relab_src = [sr for sr in recs if sr.get("relabelled_clarify")]
+        relab_out = [rr for sr, rr in zip(recs, out_recs) if sr.get("relabelled_clarify")]
+        recov_stats = _summarize_arm_d_stratum(recov_src, recov_out)
+        relab_stats = _summarize_arm_d_stratum(relab_src, relab_out)
+
+        if enforce_matching_gates and len(recs) >= 100:
+            def _gate(
+                lbl: str,
+                st: Dict[str, Any],
+                sa_tol: float,
+                ns_tol: float,
+                op_tol: float,
+                err_tol: float,
+                max_err_tol: int,
+                eer_tol: float,
+                eps_tol: float,
+            ) -> None:
+                if st.get("count", 0) == 0:
+                    return
+                fails = []
+                if st["cer_space_aware_abs_diff"] > sa_tol:
+                    fails.append(f"sa_diff={st['cer_space_aware_abs_diff']}>{sa_tol}")
+                if st["cer_nospace_abs_diff"] > ns_tol:
+                    fails.append(f"ns_diff={st['cer_nospace_abs_diff']}>{ns_tol}")
+                if st["max_op_share_diff"] > op_tol:
+                    fails.append(f"op_diff={st['max_op_share_diff']}>{op_tol}")
+                if st["mean_abs_row_edit_err"] > err_tol:
+                    fails.append(f"row_err={st['mean_abs_row_edit_err']}>{err_tol}")
+                if st["max_abs_row_edit_err"] > max_err_tol:
+                    fails.append(f"max_row_err={st['max_abs_row_edit_err']}>{max_err_tol}")
+                if st["entity_edit_rate_abs_diff"] > eer_tol:
+                    fails.append(f"eer_diff={st['entity_edit_rate_abs_diff']}>{eer_tol}")
+                if st["edits_per_entity_slot_abs_diff"] > eps_tol:
+                    fails.append(f"eps_diff={st['edits_per_entity_slot_abs_diff']}>{eps_tol}")
+                if fails:
+                    raise RuntimeError(f"Arm D-random causal matching gate FAILED on {sp}/{lbl}: {', '.join(fails)} | stats={st}")
+
+            _gate("all", all_stats, sa_tol=0.015, ns_tol=0.020, op_tol=0.045, err_tol=2.0, max_err_tol=10, eer_tol=0.06, eps_tol=0.35)
+            _gate("recoverable", recov_stats, sa_tol=0.015, ns_tol=0.020, op_tol=0.045, err_tol=2.0, max_err_tol=10, eer_tol=0.06, eps_tol=0.35)
+            _gate("relabelled", relab_stats, sa_tol=0.025, ns_tol=0.030, op_tol=0.060, err_tol=3.0, max_err_tol=6, eer_tol=0.05, eps_tol=0.25)
+
+        all_written_by_split[sp] = out_recs
+        summary_splits[sp] = {
+            **all_stats,
+            "targets_sha256": out_digest,
+            "sft_targets_sha256": out_sft_digest,
+            "targets_match_arm_d": True,
+            "relabelled_clarify_count": relabel_count,
+            "strata": {
+                "recoverable": recov_stats,
+                "relabelled": relab_stats,
+            },
+        }
+
+    if total_gold_hits > 0:
+        raise RuntimeError(f"FATAL: Arm D-random Gold-100 leakage audit found {total_gold_hits} hit(s)!")
+
+    # Cross-split disjointness audit BEFORE writing any files to disk
+    split_names = list(all_written_by_split.keys())
+    for i in range(len(split_names)):
+        for j in range(i + 1, len(split_names)):
+            s1 = {normalize_devanagari(r["noisy_asr"]) for r in all_written_by_split[split_names[i]]}
+            s2 = {normalize_devanagari(r["noisy_asr"]) for r in all_written_by_split[split_names[j]]}
+            overlap = s1 & s2
+            if overlap:
+                raise RuntimeError(
+                    f"FATAL: Arm D-random cross-split noisy overlap between {split_names[i]} and {split_names[j]}: {len(overlap)}"
+                )
+
+    for sp, out_recs in all_written_by_split.items():
+        dst_path = out_dir / f"{sp}.jsonl"
+        dst_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in out_recs) + "\n", encoding="utf-8")
+        summary_splits[sp]["sha256"] = hashlib.sha256(dst_path.read_bytes()).hexdigest()
+
+    report = {
+        "arm": "arm_d_matched_random_realistic_devanagari",
+        "source_arm_d_dir": str(arm_d_dir),
+        "seed": seed,
+        "splits": summary_splits,
+        "gold_leakage_hits": total_gold_hits,
+    }
+    (out_dir / "arm_d_random_report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return report
+
+
 def main(argv: Optional[Sequence[str]] = None) -> None:
-    parser = argparse.ArgumentParser(description="Build Round-2 Arm C (Matched Random) or VAANI Realistic Noise datasets.")
-    parser.add_argument("--mode", choices=["arm_c_random", "vaani_realistic"], required=True)
+    parser = argparse.ArgumentParser(description="Build Round-2 Arm C, VAANI Realistic, or Round-2b Arm D-random datasets.")
+    parser.add_argument("--mode", choices=["arm_c_random", "vaani_realistic", "arm_d_random"], required=True)
     parser.add_argument("--source-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--vaani-val-errors-jsonl", type=Path, default=None)
@@ -1045,6 +1863,10 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     if args.mode == "arm_c_random":
         rep = build_matched_random_noise_dataset(
             p2_dir=args.source_dir, out_dir=args.output_dir, gold_jsonl=args.gold_jsonl, seed=args.seed
+        )
+    elif args.mode == "arm_d_random":
+        rep = build_matched_random_realistic_dataset(
+            arm_d_dir=args.source_dir, out_dir=args.output_dir, gold_jsonl=args.gold_jsonl, seed=args.seed
         )
     else:
         vaani_model = (
