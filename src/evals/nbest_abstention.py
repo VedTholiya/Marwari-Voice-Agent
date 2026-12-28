@@ -70,6 +70,44 @@ def softmax_beam_weights(scores: Sequence[float], temperature: float = 1.0) -> L
     return [float(x / denom) for x in exps]
 
 
+def _validate_nbest_not_collapsed(
+    all_nbest: Sequence[Sequence[Dict[str, Any]]],
+    num_beams: int,
+    min_clips: int = 10,
+    min_diverse_fraction: float = 0.50,
+) -> None:
+    """
+    Fail-closed guard against upstream WhisperGenerationMixin beam-duplication bugs
+    (observed in transformers 5.27.1 where num_return_sequences=K returns K identical
+    copies of beam 0). Checks distinct decoded text only (ignoring score jitter) and
+    requires at least `min_diverse_fraction` of clips to exhibit >1 unique hypothesis.
+    """
+    if num_beams < 3 or len(all_nbest) < min_clips:
+        return
+    diverse_clips = sum(
+        1 for hyps in all_nbest if len({str(h.get("text", "")) for h in hyps}) > 1
+    )
+    if diverse_clips / float(len(all_nbest)) < float(min_diverse_fraction):
+        raise RuntimeError(
+            f"Fail-closed: Whisper {num_beams}-best collapsed to duplicate beams "
+            f"({diverse_clips}/{len(all_nbest)} clips have >1 distinct hypothesis, "
+            f"below required {min_diverse_fraction:.0%})!"
+        )
+
+
+def _resolve_whisper_decoder_init_ids(processor: Any, model: Any) -> List[int]:
+    """Build exact short-form Hindi transcribe decoder_input_ids without timestamps."""
+    gen_cfg = getattr(model, "generation_config", None)
+    cfg = getattr(model, "config", None)
+    decoder_start_id = getattr(gen_cfg, "decoder_start_token_id", None)
+    if decoder_start_id is None:
+        decoder_start_id = getattr(cfg, "decoder_start_token_id", None)
+    if decoder_start_id is None:
+        raise RuntimeError("Whisper model is missing decoder_start_token_id.")
+    prompt_pairs = processor.get_decoder_prompt_ids(language="hi", task="transcribe", no_timestamps=True)
+    return [int(decoder_start_id)] + [int(tid) for _, tid in sorted(prompt_pairs)]
+
+
 def transcribe_with_whisper_nbest(
     model_path_or_id: str,
     waveforms: Sequence[Tuple[np.ndarray, int]],
@@ -81,13 +119,23 @@ def transcribe_with_whisper_nbest(
 ) -> Tuple[List[List[Dict[str, Any]]], List[float], List[float]]:
     """
     Deterministic `batch_size=1` Whisper N-best beam transcription (`num_beams=num_return_sequences=K`).
-    Enforces exact K outputs per clip and records explicit `score_source` (`sequences_scores` vs `missing`)
-    without ever fabricating synthetic scores.
+    Uses `GenerationMixin.generate` with explicit Hindi `decoder_input_ids` when `num_beams > 1`
+    to bypass a `transformers 5.27.1` `WhisperGenerationMixin.generate` bug that returned K
+    identical copies of beam 0. Enforces <=30s short-form clips, exact K outputs per clip,
+    explicit `score_source` (`sequences_scores` vs `missing`), and fails closed if beams collapse.
     """
-    from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
+    from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor, GenerationMixin
 
     if num_beams < 1:
         raise ValueError(f"num_beams must be >= 1, got {num_beams}")
+
+    if num_beams > 1:
+        for idx, (wav, sr) in enumerate(waveforms):
+            dur_s = len(wav) / float(sr)
+            if dur_s > 30.0:
+                raise ValueError(
+                    f"Whisper short-form N-best requires clips <= 30.0s, got clip[{idx}]={dur_s:.2f}s."
+                )
 
     rev_kw: Dict[str, Any] = {}
     if revision and not Path(model_path_or_id).exists():
@@ -103,22 +151,40 @@ def transcribe_with_whisper_nbest(
     if getattr(model.generation_config, "forced_decoder_ids", None) is not None:
         model.generation_config.forced_decoder_ids = None
 
+    decoder_input_ids: Optional[torch.Tensor] = None
+    if num_beams > 1:
+        init_ids = _resolve_whisper_decoder_init_ids(processor, model)
+        decoder_input_ids = torch.tensor([init_ids], dtype=torch.long, device=device)
+
     def _infer_one(wav: np.ndarray, sr: int) -> List[Dict[str, Any]]:
         feats = processor.feature_extractor(wav, sampling_rate=sr, return_tensors="pt").input_features.to(
             device=device, dtype=dtype_torch
         )
         with torch.no_grad():
-            gen_out = model.generate(
-                feats,
-                language="hi",
-                task="transcribe",
-                max_new_tokens=max_new_tokens,
-                do_sample=False,
-                num_beams=num_beams,
-                num_return_sequences=num_beams,
-                return_dict_in_generate=True,
-                output_scores=True,
-            )
+            if num_beams > 1:
+                gen_out = GenerationMixin.generate(
+                    model,
+                    inputs=feats,
+                    decoder_input_ids=decoder_input_ids,
+                    max_new_tokens=max_new_tokens,
+                    do_sample=False,
+                    num_beams=num_beams,
+                    num_return_sequences=num_beams,
+                    return_dict_in_generate=True,
+                    output_scores=True,
+                )
+            else:
+                gen_out = model.generate(
+                    feats,
+                    language="hi",
+                    task="transcribe",
+                    max_new_tokens=max_new_tokens,
+                    do_sample=False,
+                    num_beams=1,
+                    num_return_sequences=1,
+                    return_dict_in_generate=True,
+                    output_scores=True,
+                )
         seqs = gen_out.sequences
         texts = processor.tokenizer.batch_decode(
             seqs, skip_special_tokens=True, clean_up_tokenization_spaces=False
@@ -180,6 +246,8 @@ def transcribe_with_whisper_nbest(
     gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
+
+    _validate_nbest_not_collapsed(all_nbest, num_beams=num_beams)
     return all_nbest, latencies_ms, durations_sec
 
 

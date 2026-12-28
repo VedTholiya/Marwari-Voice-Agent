@@ -48,6 +48,7 @@ import torch
 from src.evals.fuzzy_gazetteer import FuzzyGazetteer, evaluate_gazetteer_on_records
 from src.evals.nbest_abstention import (
     DEFAULT_ABSTENTION_THRESHOLDS,
+    _validate_nbest_not_collapsed,
     evaluate_nbest_oracle_entity_recovery,
     evaluate_nbest_slm_and_abstention,
     transcribe_with_whisper_nbest,
@@ -1232,6 +1233,8 @@ def run_round2_evaluation(
             asr_summary["p1_greedy_1best"] = evaluate_asr_stratified(items, [it["p1_asr"] for it in items])
         if all("p1_nbest" in rows_by_id[it["id"]] for it in items):
             nbest_hyps = [rows_by_id[it["id"]]["p1_nbest"] for it in items]
+            if run_nbest:
+                _validate_nbest_not_collapsed(nbest_hyps, num_beams=5)
             if "p1_beam5_top1" not in asr_summary:
                 asr_summary["p1_beam5_top1"] = evaluate_asr_stratified(items, [h[0]["text"] for h in nbest_hyps])
             asr_summary["p1_beam5_oracle_entities"] = evaluate_nbest_oracle_entity_recovery(

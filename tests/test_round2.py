@@ -1343,3 +1343,40 @@ def test_r2_eval_scorer_hashes_manifest_receipts_and_stats(tmp_path: Path) -> No
     assert merged["e4_72b_vs_dev_selected_4b"]["compared_against_4b"] == "gemma_v1_learned_s42"
     assert merged["e4_72b_vs_dev_selected_4b"]["comparator_selection_source"] == "dev_selection_receipt"
     assert "qwen72b_repaired_vs_gemma_v1_learned_s42" in merged["secondary_holm_bonferroni"]["adjusted_pvalues"]
+
+
+def test_whisper_nbest_init_ids_and_collapse_guard() -> None:
+    from types import SimpleNamespace
+    from src.evals.nbest_abstention import (
+        _resolve_whisper_decoder_init_ids,
+        _validate_nbest_not_collapsed,
+    )
+
+    fake_proc = SimpleNamespace(
+        get_decoder_prompt_ids=lambda language, task, no_timestamps: [(3, 50364), (1, 50276), (2, 50360)]
+    )
+    fake_model = SimpleNamespace(generation_config=SimpleNamespace(decoder_start_token_id=50258), config=None)
+    assert _resolve_whisper_decoder_init_ids(fake_proc, fake_model) == [50258, 50276, 50360, 50364]
+
+    # Collapsed 5-best across >=10 clips MUST fail closed (even with distinct scores or partial collapse)!
+    collapsed_diff_scores = [
+        [{"rank": i, "text": f"same_{c}", "score": -0.15 - 1e-4 * i, "score_source": "sequences_scores"} for i in range(5)]
+        for c in range(10)
+    ]
+    with pytest.raises(RuntimeError, match="collapsed to duplicate beams"):
+        _validate_nbest_not_collapsed(collapsed_diff_scores, num_beams=5)
+
+    partial_collapse = [
+        [{"rank": i, "text": f"same_{c}", "score": -0.15, "score_source": "sequences_scores"} for i in range(5)]
+        for c in range(9)
+    ] + [[{"rank": i, "text": f"div_{i}", "score": -0.15 - 0.01 * i, "score_source": "sequences_scores"} for i in range(5)]]
+    with pytest.raises(RuntimeError, match="collapsed to duplicate beams"):
+        _validate_nbest_not_collapsed(partial_collapse, num_beams=5)
+
+    # Diverse 5-best passes cleanly
+    diverse = [
+        [{"rank": i, "text": f"hyp_{c}_{i}", "score": -0.15 - 0.01 * i, "score_source": "sequences_scores"} for i in range(5)]
+        for c in range(10)
+    ]
+    _validate_nbest_not_collapsed(diverse, num_beams=5)
+
