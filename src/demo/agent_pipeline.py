@@ -64,19 +64,108 @@ from src.slm.sft_gemma import (
 )
 
 DEFAULT_WHISPER_MODEL_ID = "Ved-iitm/whisper-v3-turbo-marwari-vaani"
-DEFAULT_SLM_ADAPTER_ID = "Ved-iitm/gemma-3-4b-marwari-noisy-sft"
+DEFAULT_WHISPER_REVISION = "7ce3f5dfa47295de1229d1fceef397a63d374a82"
+DEFAULT_SLM_ADAPTER_ID = "Ved-iitm/r2-gemma3-4b-v1-realistic-s43"
 DEFAULT_TTS_VOICE = "hi-IN-MadhurNeural"
 WHISPER_SAMPLE_RATE = 16_000
 WHISPER_MAX_NEW_TOKENS = 224
+SLM_TURN_MAX_NEW_TOKENS = 256
+DEFAULT_ABSTENTION_THRESHOLD = 0.75
 MIN_AUDIO_SEC = 0.1
 MAX_AUDIO_SEC = 30.0
 MIN_AUDIO_RMS = 1e-4
 MAX_REPLY_WORDS = 39
 
+# Verified final product presets (exact 40-char HF revisions from Round 1 + Round 2/2b/2c).
+# Every 4B preset fits on a free Google Colab T4 (15.6 GB VRAM) in 4-bit NF4 (~5.6 to 6.4 GB total
+# including Whisper-v3-turbo FP16), and automatically uses native BF16 on L4 / A100 / MI300X.
+FINAL_PRODUCT_PRESETS: Dict[str, Dict[str, Any]] = {
+    "gemma_arm_d": {
+        "label": "Best Overall — Gemma-3-4B Arm D (v1-realistic, s43)",
+        "base_model": "google/gemma-3-4b-it",
+        "base_revision": "093f9f388b31de276ce2de164bdc2081324b9767",
+        "adapter_id": "Ved-iitm/r2-gemma3-4b-v1-realistic-s43",
+        "adapter_revision": "9b72bde0d61dbb00e3b122c2cf05bad1cde49262",
+        "gold100_p1_task": "53.0% (3-seed mean 51.3%, BF16)",
+        "dev60_p1_task": "78.3% (3-seed mean 73.9%, BF16)",
+        "notes": "Top overall accuracy (+25.7 pp vs Clean); with 5-best abstention (theta=0.75), 3-seed Arm D wrong actions drop -46.2% (19.7% -> 10.3%) at 75.0% Gold-100 coverage.",
+    },
+    "gemma_arm_f": {
+        "label": "Best Entity / Colloquial — Gemma-3-4B Arm F (v2-realistic, s42)",
+        "base_model": "google/gemma-3-4b-it",
+        "base_revision": "093f9f388b31de276ce2de164bdc2081324b9767",
+        "adapter_id": "Ved-iitm/r2-gemma3-4b-v2-realistic-s42",
+        "adapter_revision": "405317ad6222ab33c5f19431555c61a8bca9028f",
+        "gold100_p1_task": "49.0% (3-seed mean 44.7%)",
+        "dev60_p1_task": "63.3% (3-seed mean 61.7%)",
+        "notes": "Highest 4B Key-Entity accuracy (66.0%) and Slot F1 (66.4%); trained on broader colloquial P2-v2 phrasing.",
+    },
+    "qwen3_arm_d": {
+        "label": "Best Cross-Family — Qwen3-4B Arm D (v1-realistic, s44)",
+        "base_model": "Qwen/Qwen3-4B",
+        "base_revision": "1cfa9a7208912126459214e8b04321603b3df60c",
+        "adapter_id": "Ved-iitm/r2-qwen3-4b-v1-realistic-s44",
+        "adapter_revision": "c342396f63ed98bcaad3c4a1005ac10b5e544bfc",
+        "gold100_p1_task": "47.0% (3-seed mean 45.7%)",
+        "dev60_p1_task": "73.3% (3-seed mean 72.8%)",
+        "notes": "Independent non-Gemma architecture (+20.0 pp vs Qwen3 Clean; non-gated base model).",
+    },
+    "gemma_dpo": {
+        "label": "Best Casual Greetings — Gemma-3-4B Round-1 Noisy-SFT + Verifier-DPO",
+        "base_model": "google/gemma-3-4b-it",
+        "base_revision": "093f9f388b31de276ce2de164bdc2081324b9767",
+        "adapter_id": "Ved-iitm/gemma-3-4b-marwari-noisy-grpo",
+        "adapter_revision": "be5fdd7b987770b6215d181e2d5435cbae4bd2d7",
+        "gold100_p1_task": "42.0% (blinded 72B Judge 44.0%, BF16)",
+        "dev60_p1_task": "N/A (Round-1 checkpoint)",
+        "notes": "80.0% (8/10) on unseen casual Marwari greetings (2 flips on greeting probe; 0 OOS->clarify flips on Gold-100 72B Judge).",
+    },
+    "gemma_arm_d_norelabel": {
+        "label": "Mechanism Ablation — Gemma-3-4B Arm D-no-relabel (0 relabels, s42)",
+        "base_model": "google/gemma-3-4b-it",
+        "base_revision": "093f9f388b31de276ce2de164bdc2081324b9767",
+        "adapter_id": "Ved-iitm/r2-gemma3-4b-v1-realistic-norelabel-s42",
+        "adapter_revision": "1749e7847125efc28ea3805b66dd0e341b79351f",
+        "gold100_p1_task": "47.0% (3-seed mean 46.3%)",
+        "dev60_p1_task": "76.7% (3-seed mean 73.9%)",
+        "notes": "Realistic ~17.5% CER without clarify relabeling (highest entity/F1 among v1 arms: 64.0% / 65.1%).",
+    },
+    "gemma_mild_noisy": {
+        "label": "Baseline — Gemma-3-4B Mild Noisy-SFT (Arm B, s42)",
+        "base_model": "google/gemma-3-4b-it",
+        "base_revision": "093f9f388b31de276ce2de164bdc2081324b9767",
+        "adapter_id": "Ved-iitm/gemma-3-4b-marwari-noisy-sft",
+        "adapter_revision": "f7b1db7a4db31cbfcd131b184f2e3bec3eb8b4b8",
+        "gold100_p1_task": "40.0% (3-seed mean 40.3%)",
+        "dev60_p1_task": "73.3% (3-seed mean 67.2%)",
+        "notes": "Trained on mild ~6.4% synthetic CER (Round-1 baseline).",
+    },
+    "gemma_clean": {
+        "label": "Baseline — Gemma-3-4B Clean-Only SFT (Arm A, s42)",
+        "base_model": "google/gemma-3-4b-it",
+        "base_revision": "093f9f388b31de276ce2de164bdc2081324b9767",
+        "adapter_id": "Ved-iitm/gemma-3-4b-marwari-clean-sft",
+        "adapter_revision": "b56d673925b9a40eb949ba2271caf2be5a9c7fd9",
+        "gold100_p1_task": "28.0% (3-seed mean 25.7%)",
+        "dev60_p1_task": "31.7% (3-seed mean 32.8%)",
+        "notes": "Trained on clean Devanagari only; shows severe drop under real Marwari ASR noise.",
+    },
+    "gemma_zeroshot": {
+        "label": "Baseline — Zero-Shot Gemma-3-4B-IT (No Adapter)",
+        "base_model": "google/gemma-3-4b-it",
+        "base_revision": "093f9f388b31de276ce2de164bdc2081324b9767",
+        "adapter_id": None,
+        "adapter_revision": None,
+        "gold100_p1_task": "0.0%",
+        "dev60_p1_task": "N/A (not run on Dev-60)",
+        "notes": "Base instruction-tuned model without Marwari tool-calling adaptation.",
+    },
+}
+
 _TOOL_CALL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
 _REPLY_RE = re.compile(r"<reply>\s*(.*?)\s*</reply>", re.DOTALL)
 _CONTROL_TAG_RE = re.compile(
-    r"</?(?:tool_call|tool_result|reply|start_of_turn|end_of_turn|bos|eos)>",
+    r"(?:</?(?:tool_call|tool_result|reply|start_of_turn|end_of_turn|bos|eos|think)>|<\|(?:im_start|im_end|endoftext)\|>)",
     flags=re.IGNORECASE,
 )
 
@@ -392,17 +481,23 @@ class WhisperASRBackend:
         device: str = "auto",
         dtype: str = "auto",
         max_new_tokens: int = WHISPER_MAX_NEW_TOKENS,
+        revision: Optional[str] = None,
     ) -> None:
         import torch
         from transformers import AutoProcessor, WhisperForConditionalGeneration
 
         self.model_id = model_id
+        self.revision = revision
         self.device, self.dtype = _resolve_device_and_dtype(device, dtype, allow_fp16_auto=True)
         self.max_new_tokens = int(max_new_tokens)
 
-        self.processor = AutoProcessor.from_pretrained(model_id)
+        rev_kw: Dict[str, Any] = {}
+        if revision and not Path(model_id).exists():
+            rev_kw["revision"] = str(revision)
+
+        self.processor = AutoProcessor.from_pretrained(model_id, **rev_kw)
         self.model = _load_pretrained_compat(
-            WhisperForConditionalGeneration, model_id, self.dtype
+            WhisperForConditionalGeneration, model_id, self.dtype, **rev_kw
         ).to(self.device)
         self._clear_legacy_forced_ids(self.model)
         self.model.eval()
@@ -434,14 +529,59 @@ class WhisperASRBackend:
         text = self.processor.tokenizer.batch_decode(pred_ids, skip_special_tokens=True)[0]
         return re.sub(r"\s+", " ", text).strip()
 
+    def transcribe_nbest(
+        self,
+        audio_16k: np.ndarray,
+        sample_rate: int = WHISPER_SAMPLE_RATE,
+        num_beams: int = 5,
+    ) -> List[str]:
+        """
+        Return K Whisper beam hypotheses using `GenerationMixin.generate` with explicit Hindi
+        `decoder_input_ids` (bypassing the `transformers 5.27.1` duplicate-beam bug).
+        """
+        if num_beams <= 1:
+            return [self.transcribe(audio_16k, sample_rate=sample_rate)]
+        from transformers import GenerationMixin
+        from src.evals.nbest_abstention import _resolve_whisper_decoder_init_ids
+
+        init_ids = _resolve_whisper_decoder_init_ids(self.processor, self.model)
+        decoder_input_ids = self._torch.tensor([init_ids], dtype=self._torch.long, device=self.device)
+        inputs = self.processor.feature_extractor(
+            audio_16k,
+            sampling_rate=sample_rate,
+            return_tensors="pt",
+        )
+        feats = inputs.input_features.to(device=self.device, dtype=self.dtype)
+        with self._torch.no_grad():
+            gen_out = GenerationMixin.generate(
+                self.model,
+                inputs=feats,
+                decoder_input_ids=decoder_input_ids,
+                max_new_tokens=self.max_new_tokens,
+                do_sample=False,
+                num_beams=int(num_beams),
+                num_return_sequences=int(num_beams),
+                return_dict_in_generate=True,
+                output_scores=False,
+            )
+        texts = self.processor.tokenizer.batch_decode(
+            gen_out.sequences, skip_special_tokens=True, clean_up_tokenization_spaces=False
+        )
+        if len(texts) != int(num_beams):
+            raise RuntimeError(
+                f"Whisper N-best cardinality mismatch: expected {int(num_beams)}, got {len(texts)}"
+            )
+        return [re.sub(r"\s+", " ", t).strip() for t in texts]
+
 
 class GemmaSLMBackend:
     """
-    Gemma-3-4B-IT (+ optional Phase P3a/P3b LoRA adapter) using exact `sft_gemma.py`
-    chat template policy, `add_special_tokens=False` tokenization, and explicit
-    `[eos_token_id, <end_of_turn>]` stopping.
+    Gemma-3-4B-IT or Qwen3-4B (+ optional LoRA adapter) using exact `sft_gemma.py`
+    chat template policy (auto `enable_thinking=False` on Qwen3, `fold_system_into_user`
+    on Gemma-3), `add_special_tokens=False` tokenization, and explicit
+    `[eos_token_id, <end_of_turn>, <|im_end|>]` stopping.
 
-    Supports `load_in_4bit=True` (NF4 via bitsandbytes, ~3 GB VRAM) for 15 GB GPUs such as
+    Supports `load_in_4bit=True` (NF4 via bitsandbytes, ~4 to 5 GB VRAM) for 15 GB GPUs such as
     Google Colab T4, using native BF16 compute when supported and FP32 compute on non-BF16 GPUs
     to avoid Gemma-3 FP16 activation overflow.
     """
@@ -453,12 +593,16 @@ class GemmaSLMBackend:
         device: str = "auto",
         dtype: str = "auto",
         load_in_4bit: bool = False,
+        base_revision: Optional[str] = None,
+        adapter_revision: Optional[str] = None,
     ) -> None:
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
         self.base_model_id = base_model_id
         self.adapter_id = adapter_id
+        self.base_revision = base_revision
+        self.adapter_revision = adapter_revision
         self.load_in_4bit = bool(load_in_4bit)
         # Refuse silent FP16 fallback for Gemma-3 (can overflow on non-BF16 GPUs);
         # when load_in_4bit=True on non-BF16 GPUs (e.g. T4), intentionally keep FP32 non-quantized dtype.
@@ -469,13 +613,20 @@ class GemmaSLMBackend:
         if self.load_in_4bit and not self.device.startswith("cuda"):
             raise ValueError("load_in_4bit=True requires a CUDA/ROCm GPU (not supported on CPU).")
 
+        base_rev_kw: Dict[str, Any] = {}
+        if base_revision and not Path(base_model_id).exists():
+            base_rev_kw["revision"] = str(base_revision)
+        adapter_rev_kw: Dict[str, Any] = {}
+        if adapter_id and adapter_revision and not Path(adapter_id).exists():
+            adapter_rev_kw["revision"] = str(adapter_revision)
+
         if adapter_id:
             try:
-                self.tokenizer = AutoTokenizer.from_pretrained(adapter_id)
+                self.tokenizer = AutoTokenizer.from_pretrained(adapter_id, **adapter_rev_kw)
             except (OSError, FileNotFoundError):
-                self.tokenizer = AutoTokenizer.from_pretrained(base_model_id)
+                self.tokenizer = AutoTokenizer.from_pretrained(base_model_id, **base_rev_kw)
         else:
-            self.tokenizer = AutoTokenizer.from_pretrained(base_model_id)
+            self.tokenizer = AutoTokenizer.from_pretrained(base_model_id, **base_rev_kw)
         self.policy: ChatTemplatePolicy = resolve_chat_template_policy(self.tokenizer)
 
         if self.load_in_4bit:
@@ -496,21 +647,22 @@ class GemmaSLMBackend:
                 self.dtype,
                 quantization_config=bnb_cfg,
                 device_map={"": self.device},
+                **base_rev_kw,
             )
             if adapter_id:
                 from peft import PeftModel
 
-                self.model = PeftModel.from_pretrained(base_model, adapter_id)
+                self.model = PeftModel.from_pretrained(base_model, adapter_id, **adapter_rev_kw)
             else:
                 self.model = base_model
         else:
             base_model = _load_pretrained_compat(
-                AutoModelForCausalLM, base_model_id, self.dtype
+                AutoModelForCausalLM, base_model_id, self.dtype, **base_rev_kw
             ).to(self.device)
             if adapter_id:
                 from peft import PeftModel
 
-                self.model = PeftModel.from_pretrained(base_model, adapter_id).to(self.device)
+                self.model = PeftModel.from_pretrained(base_model, adapter_id, **adapter_rev_kw).to(self.device)
             else:
                 self.model = base_model
         self.model.eval()
@@ -526,7 +678,7 @@ class GemmaSLMBackend:
         return self.tokenizer.encode(prompt_str, add_special_tokens=False)
 
     def resolve_stop_token_ids(self) -> Optional[List[int]]:
-        """Include both model EOS and `<end_of_turn>` so Turn 1 & Turn 2 never bleed across turns."""
+        """Include model EOS plus `<end_of_turn>` (Gemma-3) and `<|im_end|>` (Qwen3)."""
         stop_ids: List[int] = []
         eos_id = getattr(self.tokenizer, "eos_token_id", None)
         if isinstance(eos_id, int):
@@ -537,12 +689,13 @@ class GemmaSLMBackend:
         conv = getattr(self.tokenizer, "convert_tokens_to_ids", None)
         unk_id = getattr(self.tokenizer, "unk_token_id", None)
         if callable(conv):
-            eot_id = conv("<end_of_turn>")
-            if isinstance(eot_id, int) and eot_id >= 0 and eot_id != unk_id and eot_id not in stop_ids:
-                stop_ids.append(eot_id)
+            for tok in ("<end_of_turn>", "<|im_end|>"):
+                tid = conv(tok)
+                if isinstance(tid, int) and tid >= 0 and tid != unk_id and tid not in stop_ids:
+                    stop_ids.append(tid)
         return stop_ids or None
 
-    def generate_turn(self, messages: Sequence[Dict[str, str]], max_new_tokens: int = 192) -> str:
+    def generate_turn(self, messages: Sequence[Dict[str, str]], max_new_tokens: int = SLM_TURN_MAX_NEW_TOKENS) -> str:
         prompt_ids = self.build_prompt_ids(messages)
         input_ids = self._torch.tensor([prompt_ids], dtype=self._torch.long, device=self.device)
         attention_mask = self._torch.ones_like(input_ids)
@@ -668,13 +821,27 @@ class MockASRBackend:
     def __init__(
         self,
         default_transcript: str = "आज ना गोर मंडी में जी रा रो भाओ कतरो है सा",
+        default_nbest: Optional[Sequence[str]] = None,
     ) -> None:
         self.default_transcript = default_transcript
+        self.default_nbest = list(default_nbest) if default_nbest else None
 
     def transcribe(self, audio_16k: np.ndarray, sample_rate: int = WHISPER_SAMPLE_RATE) -> str:
         if audio_16k.size == 0 or sample_rate != WHISPER_SAMPLE_RATE:
             raise ValueError("MockASRBackend expects non-empty 16 kHz mono float32 audio.")
         return self.default_transcript
+
+    def transcribe_nbest(
+        self,
+        audio_16k: np.ndarray,
+        sample_rate: int = WHISPER_SAMPLE_RATE,
+        num_beams: int = 5,
+    ) -> List[str]:
+        if audio_16k.size == 0 or sample_rate != WHISPER_SAMPLE_RATE:
+            raise ValueError("MockASRBackend expects non-empty 16 kHz mono float32 audio.")
+        if self.default_nbest:
+            return list(self.default_nbest[:num_beams])
+        return [self.default_transcript] * max(1, int(num_beams))
 
 
 class MockSLMBackend:
@@ -904,6 +1071,9 @@ class AgentTurnTrace:
     slm_turn2_ms: float = 0.0
     tts_ms: float = 0.0
     total_ms: float = 0.0
+    nbest_hypotheses: List[str] = field(default_factory=list)
+    nbest_agreement: Optional[float] = None
+    nbest_abstained: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -925,29 +1095,24 @@ class MarwariVoiceAgent:
         self.system_prompt = system_prompt
         self._inference_lock = threading.Lock()
 
-    def run_text(
+    def _finish_from_turn1(
         self,
-        transcript: str,
+        clean_transcript: str,
+        raw_turn1: str,
+        slm_turn1_ms: float,
+        t_start: float,
         synthesize_audio: bool = False,
         tts_out_dir: Optional[Path] = None,
         tts_voice: Optional[str] = None,
         asr_ms: float = 0.0,
+        nbest_hypotheses: Optional[List[str]] = None,
+        nbest_agreement: Optional[float] = None,
+        nbest_abstained: bool = False,
     ) -> AgentTurnTrace:
-        t_start = time.perf_counter()
-        clean_transcript = sanitize_user_text(transcript)
-        if not clean_transcript:
-            raise ValueError("Transcript is empty after sanitization.")
-
         messages: List[Dict[str, str]] = [
             {"role": "system", "content": self.system_prompt},
             {"role": "user", "content": clean_transcript},
         ]
-
-        # Turn 1: Emit `<tool_call>` (plus `<reply>` for clarify / out_of_scope)
-        t1 = time.perf_counter()
-        with self._inference_lock:
-            raw_turn1 = self.slm.generate_turn(messages, max_new_tokens=192)
-        slm_turn1_ms = (time.perf_counter() - t1) * 1000.0
 
         tool_call, schema_error = parse_tool_call_tag(raw_turn1)
         schema_valid = tool_call is not None and schema_error is None
@@ -981,7 +1146,7 @@ class MarwariVoiceAgent:
                 ]
                 t2 = time.perf_counter()
                 with self._inference_lock:
-                    raw_turn2 = self.slm.generate_turn(turn2_messages, max_new_tokens=192)
+                    raw_turn2 = self.slm.generate_turn(turn2_messages, max_new_tokens=SLM_TURN_MAX_NEW_TOKENS)
                 slm_turn2_ms = (time.perf_counter() - t2) * 1000.0
 
                 reply_text, reply_parse_err = extract_reply_tag(raw_turn2)
@@ -1071,6 +1236,43 @@ class MarwariVoiceAgent:
             slm_turn2_ms=round(slm_turn2_ms, 2),
             tts_ms=round(tts_ms, 2),
             total_ms=round(total_ms, 2),
+            nbest_hypotheses=list(nbest_hypotheses or []),
+            nbest_agreement=nbest_agreement,
+            nbest_abstained=bool(nbest_abstained),
+        )
+
+    def run_text(
+        self,
+        transcript: str,
+        synthesize_audio: bool = False,
+        tts_out_dir: Optional[Path] = None,
+        tts_voice: Optional[str] = None,
+        asr_ms: float = 0.0,
+    ) -> AgentTurnTrace:
+        t_start = time.perf_counter()
+        clean_transcript = sanitize_user_text(transcript)
+        if not clean_transcript:
+            raise ValueError("Transcript is empty after sanitization.")
+
+        messages: List[Dict[str, str]] = [
+            {"role": "system", "content": self.system_prompt},
+            {"role": "user", "content": clean_transcript},
+        ]
+
+        # Turn 1: Emit `<tool_call>` (plus `<reply>` for clarify / out_of_scope)
+        t1 = time.perf_counter()
+        with self._inference_lock:
+            raw_turn1 = self.slm.generate_turn(messages, max_new_tokens=SLM_TURN_MAX_NEW_TOKENS)
+        slm_turn1_ms = (time.perf_counter() - t1) * 1000.0
+        return self._finish_from_turn1(
+            clean_transcript=clean_transcript,
+            raw_turn1=raw_turn1,
+            slm_turn1_ms=slm_turn1_ms,
+            t_start=t_start,
+            synthesize_audio=synthesize_audio,
+            tts_out_dir=tts_out_dir,
+            tts_voice=tts_voice,
+            asr_ms=asr_ms,
         )
 
     def run_audio(
@@ -1079,20 +1281,98 @@ class MarwariVoiceAgent:
         synthesize_audio: bool = False,
         tts_out_dir: Optional[Path] = None,
         tts_voice: Optional[str] = None,
+        enable_nbest_abstention: bool = False,
+        abstention_threshold: float = DEFAULT_ABSTENTION_THRESHOLD,
+        num_beams: int = 5,
     ) -> AgentTurnTrace:
         t0 = time.perf_counter()
         audio_16k, sr = load_audio_16k_mono(audio_input, target_sr=WHISPER_SAMPLE_RATE)
+        if not enable_nbest_abstention:
+            with self._inference_lock:
+                transcript = self.asr.transcribe(audio_16k, sample_rate=sr)
+            asr_ms = (time.perf_counter() - t0) * 1000.0
+            if not sanitize_user_text(transcript):
+                raise ValueError("ASR returned an empty transcript from the provided audio.")
+            return self.run_text(
+                transcript=transcript,
+                synthesize_audio=synthesize_audio,
+                tts_out_dir=tts_out_dir,
+                tts_voice=tts_voice,
+                asr_ms=asr_ms,
+            )
+
+        # Round-2 E5 Whisper K-best selective abstention (uniform hypothesis agreement)
+        transcribe_nbest_fn = getattr(self.asr, "transcribe_nbest", None)
+        if not callable(transcribe_nbest_fn):
+            raise RuntimeError(
+                f"ASR backend {type(self.asr).__name__} does not support transcribe_nbest()."
+            )
         with self._inference_lock:
-            transcript = self.asr.transcribe(audio_16k, sample_rate=sr)
+            raw_hyps = list(transcribe_nbest_fn(audio_16k, sample_rate=sr, num_beams=int(num_beams)))
         asr_ms = (time.perf_counter() - t0) * 1000.0
-        if not sanitize_user_text(transcript):
-            raise ValueError("ASR returned an empty transcript from the provided audio.")
-        return self.run_text(
-            transcript=transcript,
+
+        sanitized_hyps = [sanitize_user_text(h) for h in raw_hyps]
+        if not any(sanitized_hyps):
+            raise ValueError("ASR N-best returned only empty transcripts from the provided audio.")
+
+        from src.evals.nbest_abstention import (
+            ABSTAIN_CLARIFY_REPLY,
+            _default_abstain_missing,
+            aggregate_nbest_turn1_votes,
+        )
+
+        t_start = time.perf_counter()
+        # Deduplicate identical hypotheses before running SLM Turn 1, then expand for exact K-beam voting
+        t1 = time.perf_counter()
+        t1_cache: Dict[str, str] = {}
+        raw_t1_list: List[str] = []
+        with self._inference_lock:
+            for hyp in sanitized_hyps:
+                if hyp not in t1_cache:
+                    msgs = [
+                        {"role": "system", "content": self.system_prompt},
+                        {"role": "user", "content": hyp},
+                    ]
+                    t1_cache[hyp] = self.slm.generate_turn(msgs, max_new_tokens=SLM_TURN_MAX_NEW_TOKENS) if hyp else ""
+                raw_t1_list.append(t1_cache[hyp])
+        slm_turn1_ms = (time.perf_counter() - t1) * 1000.0
+
+        vote = aggregate_nbest_turn1_votes(raw_t1_list, weighting="uniform")
+        agreement = float(vote["call_agreement"])
+        gate_passed = bool(vote["consensus_valid_call"]) and (agreement >= float(abstention_threshold))
+
+        if not gate_passed:
+            abstain_tc = {"intent": "clarify", "missing": _default_abstain_missing(vote["consensus_tc"])}
+            abstain_raw_t1 = f"{format_tool_call_tag(abstain_tc)}\n{ABSTAIN_CLARIFY_REPLY}"
+            top_clean = sanitized_hyps[0] or next(h for h in sanitized_hyps if h)
+            return self._finish_from_turn1(
+                clean_transcript=top_clean,
+                raw_turn1=abstain_raw_t1,
+                slm_turn1_ms=slm_turn1_ms,
+                t_start=t_start,
+                synthesize_audio=synthesize_audio,
+                tts_out_dir=tts_out_dir,
+                tts_voice=tts_voice,
+                asr_ms=asr_ms,
+                nbest_hypotheses=sanitized_hyps,
+                nbest_agreement=agreement,
+                nbest_abstained=True,
+            )
+
+        cons_rank = int(vote["consensus_rank"])
+        cons_transcript = sanitized_hyps[cons_rank] or sanitized_hyps[0] or next(h for h in sanitized_hyps if h)
+        return self._finish_from_turn1(
+            clean_transcript=cons_transcript,
+            raw_turn1=str(vote["consensus_raw_turn1"]),
+            slm_turn1_ms=slm_turn1_ms,
+            t_start=t_start,
             synthesize_audio=synthesize_audio,
             tts_out_dir=tts_out_dir,
             tts_voice=tts_voice,
             asr_ms=asr_ms,
+            nbest_hypotheses=sanitized_hyps,
+            nbest_agreement=agreement,
+            nbest_abstained=False,
         )
 
 
@@ -1106,8 +1386,11 @@ def build_agent(
     device: str = "auto",
     dtype: str = "auto",
     load_in_4bit: bool = False,
+    whisper_revision: Optional[str] = None,
+    base_revision: Optional[str] = None,
+    adapter_revision: Optional[str] = None,
 ) -> MarwariVoiceAgent:
-    """Factory creating either an offline `--mock` pipeline or live HF Whisper + Gemma-3 pipeline."""
+    """Factory creating either an offline `--mock` pipeline or live HF Whisper + Gemma-3/Qwen3 pipeline."""
     tts: TTSBackend = EdgeTTSBackend(voice=tts_voice) if enable_tts else NullTTSBackend()
     if mock:
         return MarwariVoiceAgent(
@@ -1116,15 +1399,54 @@ def build_agent(
             tts_backend=tts,
         )
     return MarwariVoiceAgent(
-        asr_backend=WhisperASRBackend(model_id=whisper_model, device=device, dtype=dtype),
+        asr_backend=WhisperASRBackend(
+            model_id=whisper_model,
+            device=device,
+            dtype=dtype,
+            revision=whisper_revision,
+        ),
         slm_backend=GemmaSLMBackend(
             base_model_id=base_model,
             adapter_id=adapter_id or None,
             device=device,
             dtype=dtype,
             load_in_4bit=load_in_4bit,
+            base_revision=base_revision,
+            adapter_revision=adapter_revision,
         ),
         tts_backend=tts,
+    )
+
+
+def build_agent_from_preset(
+    preset_key: str = "gemma_arm_d",
+    whisper_model: str = DEFAULT_WHISPER_MODEL_ID,
+    whisper_revision: Optional[str] = DEFAULT_WHISPER_REVISION,
+    tts_voice: str = DEFAULT_TTS_VOICE,
+    enable_tts: bool = False,
+    device: str = "auto",
+    dtype: str = "auto",
+    load_in_4bit: bool = False,
+) -> MarwariVoiceAgent:
+    """Build a pinned final-product agent from `FINAL_PRODUCT_PRESETS`."""
+    if preset_key not in FINAL_PRODUCT_PRESETS:
+        raise ValueError(
+            f"Unknown preset_key={preset_key!r}; valid presets: {sorted(FINAL_PRODUCT_PRESETS.keys())}"
+        )
+    cfg = FINAL_PRODUCT_PRESETS[preset_key]
+    return build_agent(
+        mock=False,
+        whisper_model=whisper_model,
+        whisper_revision=whisper_revision,
+        base_model=str(cfg["base_model"]),
+        base_revision=cfg.get("base_revision"),
+        adapter_id=cfg.get("adapter_id"),
+        adapter_revision=cfg.get("adapter_revision"),
+        tts_voice=tts_voice,
+        enable_tts=enable_tts,
+        device=device,
+        dtype=dtype,
+        load_in_4bit=load_in_4bit,
     )
 
 

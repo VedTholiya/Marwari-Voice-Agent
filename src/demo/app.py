@@ -84,6 +84,20 @@ def format_diagnostics_md(trace: AgentTurnTrace) -> str:
         f"| **TTS Status** | {tts_note} |",
         f"| **Latency (ms)** | ASR `{trace.asr_ms}` \\| Turn 1 `{trace.slm_turn1_ms}` \\| Tool `{trace.tool_ms}` \\| Turn 2 `{trace.slm_turn2_ms}` \\| TTS `{trace.tts_ms}` \\| **Total `{trace.total_ms}`** |",
     ]
+    if trace.nbest_agreement is not None:
+        uniq_hyps = list(dict.fromkeys(h for h in trace.nbest_hypotheses if h))
+        if trace.nbest_abstained:
+            status_str = "ABSTAINED -> clarify"
+        elif len(trace.nbest_hypotheses) > 1 and len(uniq_hyps) <= 1:
+            status_str = "PASSED (1 unique beam; agreement uninformative)"
+        else:
+            status_str = "PASSED consensus"
+        rows.append(
+            f"| **5-Best Abstention (theta=0.75)** | {status_str} (agreement `{trace.nbest_agreement:.2f}`, `{len(uniq_hyps)}` unique beams) |"
+        )
+        if uniq_hyps:
+            preview = " / ".join(uniq_hyps[:5]).replace("|", "\\|")
+            rows.append(f"| **5-Best Hypotheses** | `{preview}` |")
     if trace.rejected_reply_text:
         rows.append(f"| **Withheld Draft** | `{trace.rejected_reply_text}` |")
     return "\n".join(rows)
@@ -123,6 +137,7 @@ def handle_agent_request(
     tts_voice: str,
     trace_log_path: Optional[Union[str, Path]] = None,
     mode_label: str = "",
+    enable_nbest_abstention: bool = False,
 ) -> Tuple[str, str, Optional[str], Dict[str, Any], Dict[str, Any], str]:
     """
     Request-isolated Gradio callback returning:
@@ -139,6 +154,7 @@ def handle_agent_request(
                 audio_path,
                 synthesize_audio=bool(enable_tts),
                 tts_voice=voice_arg,
+                enable_nbest_abstention=bool(enable_nbest_abstention),
             )
         elif cleaned_text:
             trace = agent.run_text(
@@ -200,11 +216,12 @@ def build_demo(
         voice_choices.append((default_tts_voice, default_tts_voice))
 
     with gr.Blocks(title="Marwari Farmer Voice Agent", delete_cache=(1800, 1800)) as demo:
+        slm_name = getattr(agent.slm, "base_model_id", None) or "SLM"
         log_banner = f" | **Session Log:** Text traces saved locally (`{Path(trace_log_path).name}`, no audio)" if trace_log_path else ""
         gr.Markdown(
             f"# Marwari Farmer Voice Agent (MVP)\n"
             f"**Mode:** `{mode_label}` | **Agri Data:** Simulated Rajasthan snapshot (`{SNAPSHOT_DATE}`, **not live mandi/IMD APIs**){log_banner}\n\n"
-            f"**Pipeline:** `Whisper-v3-turbo -> Gemma-3-4B Turn 1 <tool_call> -> Simulated Agri Tool -> Turn 2 <reply> -> Enforced Grounding Gate -> Opt-in TTS`"
+            f"**Pipeline:** `Whisper-v3-turbo -> {slm_name} Turn 1 <tool_call> -> Simulated Agri Tool -> Turn 2 <reply> -> Enforced Grounding Gate -> Opt-in TTS`"
         )
 
         with gr.Row():
@@ -230,6 +247,10 @@ def build_demo(
                         value=default_tts_voice,
                         label="TTS Voice",
                     )
+                nbest_toggle = gr.Checkbox(
+                    value=False,
+                    label="Safety Mode: Whisper 5-Best Abstention (theta=0.75, audio only; on Arm D cuts wrong actions -46.2% at 75% Gold-100 coverage)",
+                )
                 with gr.Row():
                     run_btn = gr.Button("Ask Voice Agent", variant="primary")
                     clear_btn = gr.Button("Clear", variant="secondary")
@@ -255,7 +276,7 @@ def build_demo(
                         tool_call_out = gr.JSON(label="Turn 1: <tool_call>")
                         tool_result_out = gr.JSON(label="Simulated Tool: <tool_result>")
 
-        def _on_submit(audio_path: Optional[str], text: str, use_tts: bool, voice: str):
+        def _on_submit(audio_path: Optional[str], text: str, use_tts: bool, voice: str, use_nbest: bool):
             return handle_agent_request(
                 agent,
                 audio_path,
@@ -264,6 +285,7 @@ def build_demo(
                 voice,
                 trace_log_path=trace_log_path,
                 mode_label=mode_label,
+                enable_nbest_abstention=use_nbest,
             )
 
         def _on_clear():
@@ -271,12 +293,12 @@ def build_demo(
 
         run_btn.click(
             fn=_on_submit,
-            inputs=[audio_in, text_in, tts_toggle, voice_picker],
+            inputs=[audio_in, text_in, tts_toggle, voice_picker, nbest_toggle],
             outputs=[transcript_out, reply_out, audio_out, tool_call_out, tool_result_out, diag_out],
         )
         text_in.submit(
             fn=_on_submit,
-            inputs=[audio_in, text_in, tts_toggle, voice_picker],
+            inputs=[audio_in, text_in, tts_toggle, voice_picker, nbest_toggle],
             outputs=[transcript_out, reply_out, audio_out, tool_call_out, tool_result_out, diag_out],
         )
         clear_btn.click(
